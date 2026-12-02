@@ -11,7 +11,6 @@ par la table ; les étiquettes @Piste placent les temps sur sa timeline.
 - Écrit « titre.ass » (le titre) et « <NOM>_film.mp4 » (jamais d'écrasement : _2, _3…).
 """
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -103,6 +102,15 @@ def a_du_son(fichier):
     return bool(sonde(fichier, "-select_streams", "a", "-show_entries", "stream=index"))
 
 
+def fin_chiffres(base):
+    """(début, chiffres de fin) d'un nom sans extension : « rendu_0012 » → (« rendu_ », « 0012 ») ; chiffres vides s'il
+    ne finit pas par un chiffre. On remonte depuis la fin (pas d'expression régulière : rien à essayer deux fois)."""
+    i = len(base)
+    while i > 0 and base[i - 1].isdecimal():
+        i -= 1
+    return base[:i], base[i:]
+
+
 def elements_visuels():
     """Dans l'ordre : ("video", chemin), ("photo", chemin) ou ("suite", [(numéro, chemin)…]) ; une suite prend la
     place de sa première image."""
@@ -110,9 +118,9 @@ def elements_visuels():
     groupes = {}
     for c in tous:
         base, ext = os.path.splitext(c)
-        m = re.fullmatch(r"(.*?)(\d+)", base)
-        if SUITES and m and ext.lower() in EXT_SUITES:
-            groupes.setdefault((m.group(1), ext.lower()), []).append((int(m.group(2)), c))
+        debut, chiffres = fin_chiffres(base)
+        if SUITES and chiffres and ext.lower() in EXT_SUITES:
+            groupes.setdefault((debut, ext.lower()), []).append((int(chiffres), c))
     suites = {cle: sorted(v) for cle, v in groupes.items() if len(v) >= SUITE_MIN}
     suite_de = {c: cle for cle, v in suites.items() for _, c in v}
     sortie, places = [], set()
@@ -132,11 +140,11 @@ def entree_suite(suite, k):
     """Les options d'entrée d'une animation, et sa durée. Suite complète : le motif (rendu_%04d.png) ; avec des
     trous : une liste où chaque image dure jusqu'à la suivante."""
     numeros = [n for n, _ in suite]
-    largeurs = {len(re.search(r"(\d+)$", os.path.splitext(c)[0]).group(1)) for _, c in suite}
+    largeurs = {len(fin_chiffres(os.path.splitext(c)[0])[1]) for _, c in suite}
     d = (numeros[-1] - numeros[0] + 1) / SUITE_IPS
     if numeros == list(range(numeros[0], numeros[0] + len(numeros))) and len(largeurs) == 1:
         base, ext = os.path.splitext(suite[0][1])
-        prefixe = re.sub(r"\d+$", "", base).replace("%", "%%")
+        prefixe = fin_chiffres(base)[0].replace("%", "%%")
         return ["-framerate", str(SUITE_IPS), "-start_number", str(numeros[0]),
                 "-i", f"{prefixe}%0{largeurs.pop()}d{ext}"], d
     liste = os.path.join(tempfile.gettempdir(), f"{NOM}_animation_{k}.txt")

@@ -1,7 +1,6 @@
 """Nouveau projet : un script de départ (modeles/film.py) écrit dans le dossier des médias, avec les options
 choisies dans la fenêtre du nouveau projet."""
 import os
-import re
 
 from . import chemins, reglages
 
@@ -31,6 +30,15 @@ def creer(dossier, options=None):
     return chemin
 
 
+def _fin_chiffres(base):
+    """(début, chiffres de fin) d'un nom sans extension, comme fin_chiffres du modèle (modeles/film.py) : on remonte
+    depuis la fin, sans expression régulière."""
+    i = len(base)
+    while i > 0 and base[i - 1].isdecimal():
+        i -= 1
+    return base[:i], base[i:]
+
+
 def inventaire(dossier):
     """(vidéos, photos, sons, animations) trouvés dans le dossier et ses sous-dossiers, comme le script les cherche :
     une animation est une suite d'au moins SUITE_MIN images numérotées de même nom (ses images ne sont pas comptées
@@ -43,9 +51,9 @@ def inventaire(dossier):
             ext = ext.lower()
             for i, groupe in enumerate((VIDEOS, PHOTOS, SONS)):
                 compte[i] += ext in groupe
-            m = re.fullmatch(r"(.*?)\d+", base)
-            if m and ext in EXT_SUITES:
-                cle = (dossier_courant, m.group(1), ext)
+            debut, chiffres = _fin_chiffres(base)
+            if chiffres and ext in EXT_SUITES:
+                cle = (dossier_courant, debut, ext)
                 groupes[cle] = groupes.get(cle, 0) + 1
     animations = [n for n in groupes.values() if n >= SUITE_MIN]
     return compte[0], compte[1] - sum(animations), compte[2], len(animations)
