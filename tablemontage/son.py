@@ -37,24 +37,8 @@ def sources_audio(commande):
     """[(chemin, décalage en s, nom)] : les fichiers audio d'une commande analysée et l'instant où ils commencent
     dans le film (un adelay dans la chaîne qui les reçoit)."""
     sorties = []
-    mappees = {int(m.group(1)) for k, v in enumerate(commande.options_sortie[:-1])
-               if v == "-map" and (m := re.fullmatch(r"(\d+):a.*", commande.options_sortie[k + 1]))}
-    dans_graphe = {}
-    for ch in commande.chaines:
-        for etiquette in ch.entrees:
-            if m := re.fullmatch(r"(\d+):a.*", etiquette):
-                decalage = 0.0
-                for f in ch.filtres:
-                    if f.nom == "adelay":
-                        valeur = dict((k, v) for k, v in f.args if k).get("delays") \
-                            or next((v for k, v in f.args if not k), "0")
-                        premier = re.split(r"[|]", valeur)[0].strip()
-                        try:
-                            decalage = float(premier[:-1]) if premier.endswith("s") else float(premier) / 1000
-                        except ValueError:
-                            pass
-                        break
-                dans_graphe[int(m.group(1))] = decalage
+    mappees = _entrees_mappees(commande.options_sortie)
+    dans_graphe = _entrees_audio_du_graphe(commande.chaines)
     for e in commande.entrees:
         if "lavfi" in e.options or e.index not in mappees | set(dans_graphe):
             continue
@@ -62,6 +46,45 @@ def sources_audio(commande):
         if os.path.isfile(chemin):
             sorties.append((chemin, dans_graphe.get(e.index, 0.0), os.path.basename(e.source)))
     return sorties
+
+
+AUDIO = re.compile(r"(\d+):a.*")      # « 2:a », « 2:a:0 » : le son de l'entrée 2
+
+
+def _entrees_mappees(options_sortie):
+    """{index} des entrées dont le son va directement à la sortie (« -map 2:a »)."""
+    return {int(m.group(1)) for k, v in enumerate(options_sortie[:-1])
+            if v == "-map" and (m := AUDIO.fullmatch(options_sortie[k + 1]))}
+
+
+def _entrees_audio_du_graphe(chaines):
+    """{index: décalage en s} des entrées dont le son entre dans une chaîne du graphe ; le décalage est celui du
+    premier adelay de cette chaîne (0 s sans adelay)."""
+    dans_graphe = {}
+    for ch in chaines:
+        for etiquette in ch.entrees:
+            if m := AUDIO.fullmatch(etiquette):
+                dans_graphe[int(m.group(1))] = _decalage_adelay(ch.filtres)
+    return dans_graphe
+
+
+def _decalage_adelay(filtres):
+    """Le délai du premier adelay des filtres, en secondes (0 s s'il n'y en a pas)."""
+    f = next((f for f in filtres if f.nom == "adelay"), None)
+    if f is None:
+        return 0.0
+    nommes = {k: v for k, v in f.args if k}
+    return _secondes_adelay(nommes.get("delays") or next((v for k, v in f.args if not k), "0"))
+
+
+def _secondes_adelay(valeur):
+    """Le premier délai d'une valeur d'adelay (« 1500|1500 » en ms, « 2s » en secondes), en secondes ; 0 s si elle
+    est illisible."""
+    premier = re.split(r"[|]", valeur)[0].strip()
+    try:
+        return float(premier[:-1]) if premier.endswith("s") else float(premier) / 1000
+    except ValueError:
+        return 0.0
 
 
 class CalculSon(QObject):
