@@ -40,7 +40,8 @@ from dataclasses import dataclass, field
 
 DEBUT_BLOC = re.compile(r"^\s*#\s*[─━—=-]+\s*R[ÉE]GLAGES\b", re.I)
 FIN_BLOC = re.compile(r"^\s*#\s*[─━—=-]+\s*FIN\b", re.I)
-SECTION = re.compile(r"^\s*#\s*[─━—=-]{2,}\s*(.*?)\s*[─━—=-]*\s*$")
+SECTION = re.compile(r"^\s*#\s*[─━—=-]{2,}")          # une ligne de section « # ── Titre ── » (son début)
+TIRETS = "─━—=-"
 BORNES = re.compile(r"\[\s*(-?\d+(?:\.\d*)?)\s*\.\.\s*(-?\d+(?:\.\d*)?)\s*\]")
 ETIQUETTE = re.compile(r"@(\w+)(?:\.(\w+))?")
 APERCU = re.compile(r"@aper[çc]u=(\S+)", re.I)
@@ -110,6 +111,15 @@ class Bloc:
                 r.valeur, r.connu = valeurs[r.nom], True
 
 
+def titre_section(ligne):
+    """Le titre d'une ligne de section (« # ── Titre ── » → « Titre » ; « » si elle n'en a pas), None si la ligne n'est
+    pas une section. Pas d'expression régulière pour la fin de ligne : de simples strip, sans retour en arrière."""
+    m = SECTION.match(ligne)
+    if m is None:
+        return None
+    return ligne[m.end():].strip().rstrip(TIRETS).strip()
+
+
 # ───── évaluation des valeurs calculées (sans exécuter le script)
 class _Inconnu(Exception):
     pass
@@ -117,44 +127,70 @@ class _Inconnu(Exception):
 
 _OPERATEURS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
                ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
+_UNAIRES = {ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Not: operator.not_}
 _FONCTIONS = {"round": round, "min": min, "max": max, "abs": abs, "int": int, "float": float, "str": str, "len": len}
+_CONVERSIONS = {115: str, 114: repr, 97: ascii}         # !s, !r, !a d'une f-string
 
 
 def _evaluer(n, env):
-    if isinstance(n, ast.Constant):
-        return n.value
-    if isinstance(n, ast.Name):
-        if n.id in env:
-            return env[n.id]
-        raise _Inconnu(n.id)
-    if isinstance(n, ast.BinOp) and type(n.op) in _OPERATEURS:
-        return _OPERATEURS[type(n.op)](_evaluer(n.left, env), _evaluer(n.right, env))
-    if isinstance(n, ast.UnaryOp):
-        v = _evaluer(n.operand, env)
-        if isinstance(n.op, ast.USub):
-            return -v
-        if isinstance(n.op, ast.UAdd):
-            return +v
-        if isinstance(n.op, ast.Not):
-            return not v
-    if isinstance(n, (ast.Tuple, ast.List)):
-        elements = [_evaluer(e, env) for e in n.elts]
-        return tuple(elements) if isinstance(n, ast.Tuple) else elements
-    if isinstance(n, ast.Dict) and None not in n.keys:
-        return {_evaluer(k, env): _evaluer(v, env) for k, v in zip(n.keys, n.values)}
-    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _FONCTIONS and not n.keywords:
-        return _FONCTIONS[n.func.id](*[_evaluer(a, env) for a in n.args])
-    if isinstance(n, ast.JoinedStr):
-        morceaux = []
-        for v in n.values:
-            if isinstance(v, ast.Constant):
-                morceaux.append(str(v.value))
-            else:
-                x = _evaluer(v.value, env)
-                x = {115: str, 114: repr, 97: ascii}.get(v.conversion, lambda y: y)(x)
-                morceaux.append(format(x, _evaluer(v.format_spec, env) if v.format_spec else ""))
-        return "".join(morceaux)
-    raise _Inconnu(type(n).__name__)
+    """La valeur de l'expression n, avec les valeurs déjà connues (env) ; _Inconnu si elle ne se calcule pas sans
+    lancer le script."""
+    evaluateur = _EVALUATEURS.get(type(n))
+    if evaluateur is None:
+        raise _Inconnu(type(n).__name__)
+    return evaluateur(n, env)
+
+
+def _evaluer_nom(n, env):
+    if n.id in env:
+        return env[n.id]
+    raise _Inconnu(n.id)
+
+
+def _evaluer_binaire(n, env):
+    if type(n.op) not in _OPERATEURS:
+        raise _Inconnu("BinOp")
+    return _OPERATEURS[type(n.op)](_evaluer(n.left, env), _evaluer(n.right, env))
+
+
+def _evaluer_unaire(n, env):
+    v = _evaluer(n.operand, env)
+    if type(n.op) not in _UNAIRES:
+        raise _Inconnu("UnaryOp")
+    return _UNAIRES[type(n.op)](v)
+
+
+def _evaluer_suite(n, env):
+    elements = [_evaluer(e, env) for e in n.elts]
+    return tuple(elements) if isinstance(n, ast.Tuple) else elements
+
+
+def _evaluer_dict(n, env):
+    if None in n.keys:                  # {**autre} : inconnu
+        raise _Inconnu("Dict")
+    return {_evaluer(k, env): _evaluer(v, env) for k, v in zip(n.keys, n.values)}
+
+
+def _evaluer_appel(n, env):
+    if not (isinstance(n.func, ast.Name) and n.func.id in _FONCTIONS and not n.keywords):
+        raise _Inconnu("Call")
+    return _FONCTIONS[n.func.id](*[_evaluer(a, env) for a in n.args])
+
+
+def _evaluer_fstring(n, env):
+    morceaux = []
+    for v in n.values:
+        if isinstance(v, ast.Constant):
+            morceaux.append(str(v.value))
+            continue
+        x = _CONVERSIONS.get(v.conversion, lambda y: y)(_evaluer(v.value, env))
+        morceaux.append(format(x, _evaluer(v.format_spec, env) if v.format_spec else ""))
+    return "".join(morceaux)
+
+
+_EVALUATEURS = {ast.Constant: lambda n, env: n.value, ast.Name: _evaluer_nom, ast.BinOp: _evaluer_binaire,
+                ast.UnaryOp: _evaluer_unaire, ast.Tuple: _evaluer_suite, ast.List: _evaluer_suite,
+                ast.Dict: _evaluer_dict, ast.Call: _evaluer_appel, ast.JoinedStr: _evaluer_fstring}
 
 
 def _litteral(n):
@@ -174,22 +210,21 @@ def _litteral(n):
 
 
 # ───── lecture
-def lire(texte):
-    """Analyse le texte d'un script et renvoie son bloc de réglages."""
-    lignes = texte.split("\n")
-    try:
-        arbre = ast.parse(texte)
-    except SyntaxError as e:
-        return Bloc(erreur=f"Erreur de syntaxe ligne {e.lineno} : {e.msg}")
+def _limites_bloc(lignes, arbre):
+    """(début, fin) : les numéros des lignes repères du bloc ; (0, 0) sans bloc. Sans ligne « FIN RÉGLAGES », le
+    bloc s'arrête à la première instruction qui n'est pas une affectation."""
     debut = next((i + 1 for i, l in enumerate(lignes) if DEBUT_BLOC.match(l)), None)
     if debut is None:
-        debut = fin = 0
-    else:
-        fin = next((i + 1 for i in range(debut, len(lignes)) if FIN_BLOC.match(lignes[i])), None)
-    if fin is None:      # sans « FIN RÉGLAGES » : le bloc s'arrête à la première instruction qui n'est pas une affectation
+        return 0, 0
+    fin = next((i + 1 for i in range(debut, len(lignes)) if FIN_BLOC.match(lignes[i])), None)
+    if fin is None:
         fin = next((n.lineno for n in arbre.body if n.lineno > debut and not isinstance(n, (ast.Assign, ast.AnnAssign))),
                    len(lignes) + 1)
+    return debut, fin
 
+
+def _commentaires(texte):
+    """{numéro de ligne: commentaire sans le « # »} (le premier de la ligne)."""
     commentaires = {}
     try:
         for tok in tokenize.generate_tokens(io.StringIO(texte).readline):
@@ -197,79 +232,152 @@ def lire(texte):
                 commentaires.setdefault(tok.start[0], tok.string[1:].strip())
     except (tokenize.TokenError, SyntaxError):
         pass
+    return commentaires
 
-    def colonne(ligne, octets):      # ast donne des positions en octets UTF-8
-        return len(lignes[ligne - 1].encode("utf-8")[:octets].decode("utf-8", "replace"))
 
-    def commentaire_de(n):           # les lignes de commentaire juste au-dessus, puis ceux de l'affectation elle-même
-        dessus, k = [], n.lineno - 1
-        while k in commentaires and lignes[k - 1].lstrip().startswith("#") and not SECTION.match(lignes[k - 1]) \
-                and not DEBUT_BLOC.match(lignes[k - 1]):
-            dessus.insert(0, commentaires[k])
-            k -= 1
-        return " ".join(dessus + [commentaires[k] for k in range(n.lineno, n.end_lineno + 1) if k in commentaires])
+def _sections(lignes, debut, fin, occupees):
+    """Les sections du bloc : les lignes « # ── Titre » qui ont un titre, hors des affectations."""
+    sections = []
+    for i in range(debut + 1, fin):
+        if i not in occupees and (titre := titre_section(lignes[i - 1])):
+            sections.append(Section(titre, i))
+    return sections
 
-    elements, occupees = [], set()
-    for n in arbre.body:
-        if not isinstance(n, (ast.Assign, ast.AnnAssign)):
-            continue
-        hors_bloc = not debut < n.lineno < fin
-        com = commentaire_de(n)
-        if hors_bloc and not ETIQUETTE.search(com):
-            continue
-        occupees.update(range(n.lineno, n.end_lineno + 1))
-        cible = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else getattr(n, "target", None)
-        if isinstance(cible, ast.Name):
-            paires = [(cible.id, n.value)]
-        elif isinstance(cible, ast.Tuple) and all(isinstance(e, ast.Name) for e in cible.elts):
-            if isinstance(n.value, ast.Tuple) and len(n.value.elts) == len(cible.elts):
-                paires = [(e.id, v) for e, v in zip(cible.elts, n.value.elts)]
-            else:
-                paires = [(e.id, None) for e in cible.elts]
-        else:
-            continue
-        mini = maxi = choix = apercu = None
-        etiquettes, resultat = [], False
+
+def _paires(n):
+    """[(nom, nœud de sa valeur)] d'une affectation « A = … » ou « A, B = …, … » (nœud None si on ne peut pas
+    séparer les valeurs) ; None pour une autre cible (A[0] = …, A.b = …)."""
+    cible = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else getattr(n, "target", None)
+    if isinstance(cible, ast.Name):
+        return [(cible.id, n.value)]
+    if isinstance(cible, ast.Tuple) and all(isinstance(e, ast.Name) for e in cible.elts):
+        if isinstance(n.value, ast.Tuple) and len(n.value.elts) == len(cible.elts):
+            return [(e.id, v) for e, v in zip(cible.elts, n.value.elts)]
+        return [(e.id, None) for e in cible.elts]
+    return None
+
+
+@dataclass
+class _Etiquettes:
+    """Ce qu'on tire du commentaire d'une affectation."""
+    propre: str = ""                # le commentaire sans les étiquettes ni les bornes
+    mini: float | None = None
+    maxi: float | None = None
+    choix: str | None = None
+    apercu: str | None = None
+    libelles: list = field(default_factory=list)     # @nom=A,B : un nom par variable
+    etiquettes: list = field(default_factory=list)   # [(piste, rôle)]
+    resultat: bool = False
+
+    @classmethod
+    def lire(cls, com, hors_bloc):
+        e = cls()
         if m := APERCU.search(com):
-            apercu = m.group(1)
+            e.apercu = m.group(1)
             com = APERCU.sub("", com)
-        libelles = []
         if m := NOM_AFFICHE.search(com):
-            libelles = [x.replace("_", " ").strip() for x in m.group(1).split(",")]
+            e.libelles = [x.replace("_", " ").strip() for x in m.group(1).split(",")]
             com = NOM_AFFICHE.sub("", com)
         if m := BORNES.search(com):
-            mini, maxi = float(m.group(1)), float(m.group(2))
+            e.mini, e.maxi = float(m.group(1)), float(m.group(2))
         for m in ETIQUETTE.finditer(com):
-            if m.group(1).lower() in CHOIX and not m.group(2):
-                choix = m.group(1).lower()
-            elif m.group(1).lower() in RESULTAT and not m.group(2):
-                resultat = hors_bloc
-            elif m.group(2) and m.group(2).lower() in ROLES:
-                role = ROLES[m.group(2).lower()]
-                etiquettes.append((m.group(1), role))
-                if role in CHOIX:
-                    choix = role
-        propre = re.sub(r"\s{2,}", " ", ETIQUETTE.sub("", BORNES.sub("", com))).strip(" ·")
-        for k, (nom, valeur) in enumerate(paires):
-            libelle = (libelles[k] if k < len(libelles) else None) if len(libelles) > 1 else \
-                (libelles[0] if libelles else None)
-            if hors_bloc and not (MAJUSCULES.match(nom) and (etiquettes or resultat)):
-                continue
-            if valeur is None:
-                source, position = ast.get_source_segment(texte, n.value) or "", ()
-            else:
-                source = ast.get_source_segment(texte, valeur) or ""
-                position = (valeur.lineno, colonne(valeur.lineno, valeur.col_offset),
-                            valeur.end_lineno, colonne(valeur.end_lineno, valeur.end_col_offset))
-            elements_pos = [(e.lineno, colonne(e.lineno, e.col_offset), e.end_lineno, colonne(e.end_lineno, e.end_col_offset))
-                            for e in getattr(valeur, "elts", [])] if isinstance(valeur, (ast.List, ast.Tuple)) else []
-            elements.append(Reglage(nom, n.lineno, source, valeur, _litteral(valeur) and not hors_bloc, position,
-                                    commentaire=propre, mini=mini, maxi=maxi, etiquettes=list(etiquettes), choix=choix,
-                                    hors_bloc=hors_bloc, resultat=resultat, apercu=apercu, libelle=libelle or None,
-                                    elements=elements_pos))
-    for i in range(debut + 1, fin):
-        if i not in occupees and (m := SECTION.match(lignes[i - 1])) and m.group(1):
-            elements.append(Section(m.group(1), i))
+            e._ajouter(m.group(1), m.group(2), hors_bloc)
+        e.propre = re.sub(r"\s{2,}", " ", ETIQUETTE.sub("", BORNES.sub("", com))).strip(" ·")
+        return e
+
+    def _ajouter(self, nom, role, hors_bloc):
+        """Une étiquette @nom ou @nom.role : un outil du panneau, @resultat, ou un rôle de piste."""
+        if not role:
+            if nom.lower() in CHOIX:
+                self.choix = nom.lower()
+            elif nom.lower() in RESULTAT:
+                self.resultat = hors_bloc
+        elif role.lower() in ROLES:
+            role = ROLES[role.lower()]
+            self.etiquettes.append((nom, role))
+            if role in CHOIX:
+                self.choix = role
+
+
+def _libelle(libelles, k):
+    """Le nom affiché de la k-ième variable de l'affectation : son nom dans @nom=A,B, ou le nom unique pour toutes."""
+    if len(libelles) > 1:
+        return libelles[k] if k < len(libelles) else None
+    return libelles[0] if libelles else None
+
+
+class _Lecteur:
+    """Lit les affectations d'un script : commentaires, positions (en caractères), réglages."""
+
+    def __init__(self, texte, lignes):
+        self.texte, self.lignes = texte, lignes
+        self.commentaires = _commentaires(texte)
+
+    def colonne(self, ligne, octets):
+        """ast donne des positions en octets UTF-8 : la colonne en caractères."""
+        return len(self.lignes[ligne - 1].encode("utf-8")[:octets].decode("utf-8", "replace"))
+
+    def position(self, n):
+        return (n.lineno, self.colonne(n.lineno, n.col_offset), n.end_lineno, self.colonne(n.end_lineno, n.end_col_offset))
+
+    def commentaire_de(self, n):
+        """Les lignes de commentaire juste au-dessus (jusqu'à une section ou au début du bloc), puis ceux de
+        l'affectation elle-même."""
+        dessus, k = [], n.lineno - 1
+        while k in self.commentaires and self._commentaire_seul(k):
+            dessus.insert(0, self.commentaires[k])
+            k -= 1
+        return " ".join(dessus + [self.commentaires[k] for k in range(n.lineno, n.end_lineno + 1)
+                                  if k in self.commentaires])
+
+    def _commentaire_seul(self, k):
+        ligne = self.lignes[k - 1]
+        return ligne.lstrip().startswith("#") and not SECTION.match(ligne) and not DEBUT_BLOC.match(ligne)
+
+    def reglages_de(self, n, debut, fin):
+        """Les réglages d'une affectation ; None si elle n'est pas retenue (pas une affectation, ou hors du bloc sans
+        étiquette). Une affectation retenue mais dont la cible n'est pas un nom donne []."""
+        if not isinstance(n, (ast.Assign, ast.AnnAssign)):
+            return None
+        hors_bloc = not debut < n.lineno < fin
+        com = self.commentaire_de(n)
+        if hors_bloc and not ETIQUETTE.search(com):
+            return None
+        paires = _paires(n)
+        if paires is None:
+            return []
+        e = _Etiquettes.lire(com, hors_bloc)
+        return [self._reglage(n, k, nom, valeur, e, hors_bloc) for k, (nom, valeur) in enumerate(paires)
+                if not hors_bloc or (MAJUSCULES.match(nom) and (e.etiquettes or e.resultat))]
+
+    def _reglage(self, n, k, nom, valeur, e, hors_bloc):
+        if valeur is None:
+            source, position = ast.get_source_segment(self.texte, n.value) or "", ()
+        else:
+            source, position = ast.get_source_segment(self.texte, valeur) or "", self.position(valeur)
+        elements_pos = [self.position(x) for x in valeur.elts] if isinstance(valeur, (ast.List, ast.Tuple)) else []
+        return Reglage(nom, n.lineno, source, valeur, _litteral(valeur) and not hors_bloc, position,
+                       commentaire=e.propre, mini=e.mini, maxi=e.maxi, etiquettes=list(e.etiquettes), choix=e.choix,
+                       hors_bloc=hors_bloc, resultat=e.resultat, apercu=e.apercu,
+                       libelle=_libelle(e.libelles, k) or None, elements=elements_pos)
+
+
+def lire(texte):
+    """Analyse le texte d'un script et renvoie son bloc de réglages."""
+    lignes = texte.split("\n")
+    try:
+        arbre = ast.parse(texte)
+    except SyntaxError as e:
+        return Bloc(erreur=f"Erreur de syntaxe ligne {e.lineno} : {e.msg}")
+    debut, fin = _limites_bloc(lignes, arbre)
+    lecteur = _Lecteur(texte, lignes)
+    elements, occupees = [], set()
+    for n in arbre.body:
+        reglages = lecteur.reglages_de(n, debut, fin)
+        if reglages is not None:            # une affectation retenue occupe ses lignes (pas de section dedans)
+            occupees.update(range(n.lineno, n.end_lineno + 1))
+            elements += reglages
+    elements += _sections(lignes, debut, fin, occupees)
     elements.sort(key=lambda e: e.ligne)
 
     bloc = Bloc(elements, debut > 0)
@@ -308,22 +416,33 @@ def formater(valeur, ancienne_source=""):
     if isinstance(valeur, float):
         return repr(round(valeur, 6))
     if isinstance(valeur, str):
-        m = re.match(r"^([rRuU]*)('|\")", ancienne_source or "")
-        prefixe, guillemet = (m.group(1), m.group(2)) if m else ("", '"')
-        if "r" in prefixe.lower() and guillemet not in valeur and "\n" not in valeur and not valeur.endswith("\\"):
-            return f"{prefixe}{guillemet}{valeur}{guillemet}"
-        if guillemet == '"':
-            return '"' + valeur.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
-        return repr(valeur)
-    if isinstance(valeur, (list, tuple)) and "\n" in (ancienne_source or "") and valeur:   # une ligne par élément
+        return _formater_texte(valeur, ancienne_source or "")
+    if isinstance(valeur, (list, tuple)):
+        return _formater_suite(valeur, ancienne_source or "")
+    return repr(valeur)
+
+
+def _formater_texte(valeur, ancienne_source):
+    """Un texte avec le préfixe (r, u) et les guillemets de l'ancien ; une chaîne brute r"…" reste brute si c'est
+    possible (pas de guillemet, de saut de ligne, ni de \\ final)."""
+    m = re.match(r"^([rRuU]*)(['\"])", ancienne_source)
+    prefixe, guillemet = (m.group(1), m.group(2)) if m else ("", '"')
+    if "r" in prefixe.lower() and guillemet not in valeur and "\n" not in valeur and not valeur.endswith("\\"):
+        return f"{prefixe}{guillemet}{valeur}{guillemet}"
+    if guillemet == '"':
+        return '"' + valeur.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    return repr(valeur)
+
+
+def _formater_suite(valeur, ancienne_source):
+    """Une liste ou un tuple : sur une ligne, ou un élément par ligne si l'ancienne valeur était ainsi écrite."""
+    if "\n" in ancienne_source and valeur:
         ouvre, ferme = ("[", "]") if isinstance(valeur, list) else ("(", ")")
         return ouvre + "\n" + "".join(f"    {formater(v)},\n" for v in valeur) + ferme
-    if isinstance(valeur, (list, tuple)):
-        elements = ", ".join(formater(v) for v in valeur)
-        if isinstance(valeur, list):
-            return f"[{elements}]"
-        return f"({elements},)" if len(valeur) == 1 else f"({elements})"
-    return repr(valeur)
+    elements = ", ".join(formater(v) for v in valeur)
+    if isinstance(valeur, list):
+        return f"[{elements}]"
+    return f"({elements},)" if len(valeur) == 1 else f"({elements})"
 
 
 def remplacer(texte, changements):
