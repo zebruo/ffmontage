@@ -1,4 +1,4 @@
-# Construit la Table de montage :
+﻿# Construit la Table de montage :
 #   dist\TableDeMontage\                    le dossier de l'application (TableDeMontage.exe, lanceur.exe, bin\ffmpeg.exe)
 #   dist\TableDeMontage-portable.zip        la version portable (avec portable.txt : données à côté de l'exe)
 #   dist\TableDeMontage-setup-<version>.exe l'installateur, si Inno Setup 6 est installé
@@ -18,7 +18,23 @@ foreach ($outil in "ffmpeg", "ffprobe") {
     $source = (Get-Command $outil -ErrorAction SilentlyContinue).Source
     if ($source) { Copy-Item $source "$app\bin\" -Force } else { Write-Warning "$outil introuvable dans le PATH : à copier dans $app\bin" }
 }
-Copy-Item README.md, README.fr.md "$app\" -Force
+Copy-Item README.md, README.fr.md, LICENSE "$app\" -Force
+
+# licences : la notice des composants et les textes (licences\), puis pour le ffmpeg copié sa configuration et
+# l'adresse de ses sources
+New-Item -ItemType Directory -Force "$app\licences" | Out-Null
+Copy-Item licences\*.txt "$app\licences\" -Force
+# Python et les paquets embarqués : leurs textes tels qu'installés, et les versions
+& $python outils\licences.py "$app\licences"
+if ($LASTEXITCODE) { throw "licences des paquets : voir le message ci-dessus" }
+$ffmpeg = "$app\bin\ffmpeg.exe"
+if (Test-Path $ffmpeg) {
+    # le README.txt livré avec les constructions de gyan.dev donne le commit des sources
+    $lisezmoi = Join-Path (Split-Path (Split-Path (Get-Command ffmpeg).Source)) "README.txt"
+    if (Test-Path $lisezmoi) { Copy-Item $lisezmoi "$app\licences\ffmpeg-construction.txt" -Force }
+    else { Write-Warning "README.txt de ffmpeg introuvable : indiquer dans $app\licences l'adresse de ses sources" }
+    Add-Content "$app\licences\ffmpeg.txt" -Encoding utf8 -Value (@("", "Version et configuration / version and configuration :") + (& $ffmpeg -hide_banner -version))
+}
 
 # version portable
 Set-Content "$app\portable.txt" "Présence de ce fichier : les aperçus et préférences sont rangés dans le dossier « donnees »." -Encoding utf8

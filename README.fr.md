@@ -153,8 +153,13 @@ installateur) : correctif +1 pour une correction, mineur +1 pour une nouvelle fo
 scripts ou réglages ne marchent plus.
 
 Un module dont un script a besoin doit être ajouté à `tablemontage/modules_scripts.py` avant de recompiler.
-ffmpeg avec libx264 est sous licence GPL : pour redistribuer l'exécutable avec `bin\ffmpeg.exe`, il faut respecter
-la GPL (indiquer où trouver les sources de ffmpeg).
+
+**Licences** : `bin\ffmpeg.exe` et `bin\ffprobe.exe` (construction « full » avec libx264) sont sous GPL version 3,
+pas sous la licence MIT de ffmontage. `build.ps1` ajoute dans `licences\` le texte de la GPL, une mention
+(`ffmpeg.txt`, avec la version et la configuration) et le fichier de la construction qui donne l'adresse de ses
+sources (`ffmpeg-construction.txt`). Les autres composants embarqués (Qt / PySide6 sous LGPL, Python, numpy,
+mido, Pillow…) sont listés dans `licences\composants.txt`, leurs textes à côté (`outils\licences.py` copie ceux des
+paquets installés). Gardez ce dossier avec les exécutables quand vous les redistribuez.
 
 ## Organisation
 

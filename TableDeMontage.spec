@@ -8,6 +8,11 @@ interface = Analysis(["TableDeMontage.py"], pathex=["."], datas=[("icones", "ico
 lanceur = Analysis(["lanceur.py"], pathex=["."], hiddenimports=["mido", "mido.backends"],
                    excludes=["tkinter", "PySide6", "shiboken6"])
 
+# embarqués d'office avec Qt mais inutiles à la table : le clavier virtuel (sous GPL, pas LGPL) et la lecture des PDF
+INUTILES = ("virtualkeyboard", "qt6pdf", "qpdf")
+interface.binaries = [b for b in interface.binaries if not any(m in b[0].lower() for m in INUTILES)]
+interface.datas = [d for d in interface.datas if not any(m in d[0].lower() for m in INUTILES)]
+
 exe_interface = EXE(PYZ(interface.pure), interface.scripts, [], exclude_binaries=True, name="TableDeMontage",
                     console=False, upx=False, icon="icones/application.ico")
 exe_lanceur = EXE(PYZ(lanceur.pure), lanceur.scripts, [], exclude_binaries=True, name="lanceur",

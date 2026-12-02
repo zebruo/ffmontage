@@ -153,9 +153,14 @@ through standard input is not replayed for the preview.
 Version: `MAJOR.MINOR.PATCH`, written only in `tablemontage/__init__.py` (window title, installer): patch +1 for a
 fix, minor +1 for a new feature, major +1 if older scripts or settings stop working.
 
-A module a script needs must be added to `tablemontage/modules_scripts.py` before rebuilding. ffmpeg with libx264 is
-GPL-licensed: to redistribute the executable with `bin\ffmpeg.exe`, you must comply with the GPL (say where to find
-ffmpeg's sources).
+A module a script needs must be added to `tablemontage/modules_scripts.py` before rebuilding.
+
+**Licenses**: `bin\ffmpeg.exe` and `bin\ffprobe.exe` (the "full" build, with libx264) are under the GPL version 3,
+not under ffmontage's MIT license. `build.ps1` adds to `licences\` the GPL text, a notice (`ffmpeg.txt`, with the
+version and configuration) and the build's own file giving the address of its sources (`ffmpeg-construction.txt`).
+The other bundled components (Qt / PySide6 under the LGPL, Python, numpy, mido, Pillow…) are listed in
+`licences\composants.txt`, with their texts next to it (`outils\licences.py` copies those of the installed packages).
+Keep that folder with the executables when you redistribute them.
 
 ## Layout
 

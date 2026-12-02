@@ -1,0 +1,10 @@
+ffmpeg et ffprobe (dossier bin) / ffmpeg and ffprobe (bin folder)
+=================================================================
+
+Ces deux programmes ne font pas partie de ffmontage et ne sont pas couverts par sa licence MIT (fichier LICENSE).
+Ils sont distribués sans modification, sous la licence publique générale GNU (GPL) version 3, dont le texte est
+dans GPL-3.0.txt. Ils sont fournis sans aucune garantie. Projet : https://ffmpeg.org
+
+These two programs are not part of ffmontage and are not covered by its MIT license (LICENSE file). They are
+redistributed unmodified under the GNU General Public License (GPL) version 3, whose text is in GPL-3.0.txt.
+They come with no warranty. Project: https://ffmpeg.org
