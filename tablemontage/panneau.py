@@ -9,19 +9,22 @@ import html
 import os
 import re
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QColorDialog, QComboBox,
                                QDoubleSpinBox, QFileDialog, QFontComboBox, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
                                QToolButton, QWidget)
 
+from .icones import icone
 from .reglages import Section
 
 # rôle de l'étiquette (sans accent dans le code) → texte affiché sous le champ
 NOMS_ROLES = {"debut": "début", "fin": "fin", "duree": "durée", "marque": "repère", "marques": "repères",
               "intervalles": "intervalles", "texte": "texte", "police": "police", "taille": "taille",
               "couleur": "couleur", "position": "position"}
+TITRE_RESULTATS = "Résultats du script (valeurs en fin d'exécution)"     # la section que l'on ouvre et referme
+STYLE_TITRE = "font-weight: bold; font-size: 7.5pt; color: #b9c0cc; padding-top: 12px; padding-bottom: 2px;"
 
 
 def _fmt(v):
@@ -52,10 +55,32 @@ def _titre_court(titre):
 def _titre_de_section(titre):
     """Le titre d'une section du panneau : court, le titre entier dans la bulle d'aide."""
     etiquette = QLabel(_titre_court(titre))
-    etiquette.setStyleSheet("font-weight: bold; font-size: 7.5pt; color: #b9c0cc; padding-top: 12px; padding-bottom: 2px;")
+    etiquette.setStyleSheet(STYLE_TITRE)
     if _titre_court(titre) != titre:
         etiquette.setToolTip(titre)
     return etiquette
+
+
+def _titre_repliable(titre, ouvert, basculer):
+    """Le titre d'une section que l'on ouvre et referme, suivi d'un chevron ; basculer(ouvert) à chaque clic."""
+    bouton = QToolButton()
+    bouton.setText(_titre_court(titre))
+    bouton.setToolTip(titre)
+    bouton.setStyleSheet(f"QToolButton {{ border: none; background: transparent; padding-left: 0; {STYLE_TITRE} }}")
+    bouton.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+    bouton.setLayoutDirection(Qt.RightToLeft)       # le chevron après le texte
+    bouton.setIconSize(QSize(12, 12))
+    bouton.setCursor(Qt.PointingHandCursor)
+    bouton.setFocusPolicy(Qt.NoFocus)
+    bouton.setCheckable(True)
+    bouton.setChecked(ouvert)
+
+    def suivre(oui):
+        bouton.setIcon(icone("chevron_bas" if oui else "chevron_droite"))
+        basculer(oui)
+    bouton.toggled.connect(suivre)
+    bouton.setIcon(icone("chevron_bas" if ouvert else "chevron_droite"))
+    return bouton
 
 
 def _bulle(r):
@@ -156,7 +181,7 @@ def _elements_affiches(bloc):
     """Les sections et réglages du bloc, puis les valeurs @resultat lues à la fin du script (sous leur titre)."""
     elements = [e for e in bloc.elements if not getattr(e, "hors_bloc", False)]
     if bloc.resultats:
-        elements += [Section("Résultats du script (valeurs en fin d'exécution)", 0)] + bloc.resultats
+        elements += [Section(TITRE_RESULTATS, 0)] + bloc.resultats
     return elements
 
 
@@ -171,6 +196,8 @@ class PanneauReglages(QScrollArea):
         self._signature = None
         self._poseurs = {}
         self._base = ""
+        self._resultats_ouverts = False             # fermés au départ ; le choix est gardé d'un script à l'autre
+        self._lignes_resultats = []                 # les noms et les valeurs des résultats
         self._vide("Ouvrez un script de montage (Ctrl+O).")
 
     def _vide(self, texte):
@@ -207,20 +234,31 @@ class PanneauReglages(QScrollArea):
         grille = QGridLayout(conteneur)
         grille.setColumnStretch(1, 1)
         grille.setVerticalSpacing(6)
-        self._poseurs = {}
+        self._poseurs, self._lignes_resultats = {}, []
         ligne = 0
         for e in _elements_affiches(bloc):
-            if isinstance(e, Section):
-                grille.addWidget(_titre_de_section(e.titre), ligne, 0, 1, 2)
+            if not isinstance(e, Section):
+                widgets = self._ajouter_reglage(grille, ligne, e)
+                if e.resultat:
+                    self._lignes_resultats += widgets
+            elif e.titre == TITRE_RESULTATS:
+                titre = _titre_repliable(e.titre, self._resultats_ouverts, self._montrer_resultats)
+                grille.addWidget(titre, ligne, 0, 1, 2, Qt.AlignLeft | Qt.AlignAbsolute)     # à gauche malgré le sens
             else:
-                self._ajouter_reglage(grille, ligne, e)
+                grille.addWidget(_titre_de_section(e.titre), ligne, 0, 1, 2)
             ligne += 1
         grille.setRowStretch(ligne, 1)
         self.setWidget(conteneur)
         self._proteger_de_la_molette(conteneur)
+        self._montrer_resultats(self._resultats_ouverts)
+
+    def _montrer_resultats(self, oui):
+        self._resultats_ouverts = oui
+        for w in self._lignes_resultats:
+            w.setVisible(oui)
 
     def _ajouter_reglage(self, grille, ligne, r):
-        """Une ligne du panneau : le nom (sa bulle d'aide : commentaire, pistes…) et le champ."""
+        """Une ligne du panneau : le nom (sa bulle d'aide : commentaire, pistes…) et le champ ; renvoie les deux."""
         nom = QLabel(r.libelle or r.nom)
         nom.setStyleSheet(("color: #d7dae0;" if r.modifiable else "color: #8a8f9c;") + " font-size: 7.5pt;")
         champ, poser = self._champ(r)
@@ -229,6 +267,7 @@ class PanneauReglages(QScrollArea):
         if bulle := _bulle(r):
             nom.setToolTip(bulle)
         self._poseurs[r.nom] = poser
+        return nom, champ
 
     def _proteger_de_la_molette(self, conteneur):
         """La molette ne change jamais une valeur (un réglage modifié par mégarde en faisant défiler) : elle fait

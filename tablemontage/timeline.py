@@ -2,8 +2,9 @@
 dans la commande ffmpeg (lecture seule).
 
 Glisser un bord ou un bloc modifie les réglages correspondants (pas de 0,1 s ; Alt : 0,01 s). Près de la tête de
-lecture, d'un autre bord ou d'un repère, il s'y colle (aimant ; Maj : sans aimant). Ctrl+molette : zoom.
-Un clic ailleurs déplace la tête de lecture.
+lecture, d'un autre bord ou d'un repère, il s'y colle (aimant ; Maj : sans aimant). Un clic ailleurs déplace la tête de lecture.
+Zoom horizontal : Ctrl+molette ou les loupes du coin (boutons_zoom.py). Quand on fait défiler les pistes, la règle des
+temps reste en haut et les noms de pistes restent à gauche.
 """
 from dataclasses import dataclass
 
@@ -20,6 +21,7 @@ COULEUR_SON = "#3FC1C0"
 COULEUR_COURBE = "#ffd75e"
 PRISE = 6        # tolérance en pixels pour attraper un bord
 AIMANT = 8       # distance en pixels à laquelle un bord glissé se colle à la tête ou à un repère
+ZOOM_MAXI, CRAN_ZOOM = 80.0, 1.25       # 1 : tout le film dans la largeur ; un clic ou un cran de molette
 
 
 def _nombre(v):
@@ -188,6 +190,7 @@ class _Toile:
         self.p = pinceau
         self.W, self.H = timeline.width(), timeline.height()
         self.g = timeline._gauche_visible()
+        self.v = timeline._haut_visible()
         self.total = timeline._duree_vue()
         self.petite = timeline.font()
         self.petite.setPointSizeF(8)
@@ -209,6 +212,7 @@ class Timeline(QWidget):
     modifie = Signal(dict)          # {nom: nouvelle valeur}
     deplacement = Signal(float)     # la tête de lecture demandée (s)
     choisi = Signal(str, int)       # clic sur un bloc ou un repère : nom du réglage, index dans sa liste (-1)
+    zoom_change = Signal(float)     # le zoom horizontal (1 : tout le film)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -437,6 +441,11 @@ class Timeline(QWidget):
     def _gauche_visible(self):
         return self.visibleRegion().boundingRect().left()
 
+    def _haut_visible(self):
+        """Le défilement vertical : la règle des temps est dessinée (et cliquable) à cette hauteur."""
+        zone = self._zone()
+        return zone.verticalScrollBar().value() if zone else 0
+
     # ───── zoom
     def _zone(self):
         w = self.parent()
@@ -445,26 +454,52 @@ class Timeline(QWidget):
         return w
 
     def showEvent(self, e):
-        """Les en-têtes sont dessinés au bord gauche de la partie visible : Qt, en faisant défiler, ne redessine que la
-        bande découverte et laisse les anciens exemplaires (noms de pistes répétés, bandes coupées). Un redessin complet
-        à chaque défilement l'évite."""
+        """Les en-têtes et la règle sont dessinés au bord de la partie visible : Qt, en faisant défiler, ne redessine que
+        la bande découverte et laisse les anciens exemplaires (noms de pistes répétés, bandes coupées). Un redessin
+        complet à chaque défilement l'évite."""
         super().showEvent(e)
         zone = self._zone()
         if zone is not None and not self._suit_defilement:
             zone.horizontalScrollBar().valueChanged.connect(self.update)
+            zone.verticalScrollBar().valueChanged.connect(self.update)
             self._suit_defilement = True
+
+    def zoom(self):
+        return self._zoom
+
+    def zoomer(self, facteur):
+        """Zoom demandé par un bouton ou un raccourci : la tête de lecture reste à sa place à l'écran ; si elle est hors
+        de la vue, c'est le centre de la vue qui ne bouge pas."""
+        zone = self._zone()
+        if zone is None:
+            return
+        gauche = zone.horizontalScrollBar().value()
+        droite = gauche + zone.viewport().width()
+        x = self._x(self._tete)
+        if not gauche + ENTETE <= x <= droite:
+            x = (gauche + ENTETE + droite) / 2
+        self._zoomer(zone, facteur, x)
+
+    def zoom_tout(self):
+        """Revient à tout le film dans la largeur."""
+        self.zoomer(1 / ZOOM_MAXI)
+
+    def _zoomer(self, zone, facteur, x):
+        """Multiplie le zoom ; le temps qui est au point x de la timeline reste au même endroit de l'écran."""
+        t = self._t(x)
+        decalage = x - zone.horizontalScrollBar().value()
+        zoom = min(ZOOM_MAXI, max(1.0, self._zoom * facteur))
+        self._zoom = 1.0 if zoom < 1.001 else zoom      # les arrondis d'un aller-retour ne laissent pas 100,0001 %
+        self.setMinimumWidth(0 if self._zoom == 1 else int(zone.viewport().width() * self._zoom))
+        self.resize(max(zone.viewport().width(), self.minimumWidth()), self.height())
+        zone.horizontalScrollBar().setValue(int(self._x(t) - decalage))
+        self.zoom_change.emit(self._zoom)
 
     def wheelEvent(self, e):
         zone = self._zone()
         if not (e.modifiers() & Qt.ControlModifier) or zone is None:
             return super().wheelEvent(e)
-        x = e.position().x()
-        t = self._t(x)
-        decalage = x - zone.horizontalScrollBar().value()
-        self._zoom = min(80.0, max(1.0, self._zoom * (1.25 if e.angleDelta().y() > 0 else 0.8)))
-        self.setMinimumWidth(0 if self._zoom == 1 else int(zone.viewport().width() * self._zoom))
-        self.resize(max(zone.viewport().width(), self.minimumWidth()), self.height())
-        zone.horizontalScrollBar().setValue(int(self._x(t) - decalage))
+        self._zoomer(zone, CRAN_ZOOM if e.angleDelta().y() > 0 else 1 / CRAN_ZOOM, e.position().x())
         e.accept()
 
     # ───── clavier
@@ -477,13 +512,14 @@ class Timeline(QWidget):
         return self.pas_image
 
     def touche_tete(self, e):
-        """Flèches : une image (Maj : 1 s, Ctrl : 10 s) ; Début / Fin. Renvoie False si la touche n'est pas pour la tête."""
+        """Flèches : une image (Maj : 1 s, Ctrl : 10 s) ; Début / Fin (la fin du film, même si un son dépasse). Renvoie
+        False si la touche n'est pas pour la tête."""
         touche, mods = e.key(), e.modifiers()
         if touche in (Qt.Key_Left, Qt.Key_Right):
             pas = self._pas_fleche(mods)
             t = self._tete + (pas if touche == Qt.Key_Right else -pas)
         elif touche in (Qt.Key_Home, Qt.Key_End):
-            t = 0.0 if touche == Qt.Key_Home else self.duree()
+            t = 0.0 if touche == Qt.Key_Home else self._duree_cmd or self.duree()
         else:
             return False
         t = round(max(0.0, min(t, self.duree())), 4)
@@ -500,7 +536,7 @@ class Timeline(QWidget):
     def _cible(self, pos):
         """La _Cible sous le point pos, ou None (sous la dernière rangée)."""
         x, y = pos.x(), pos.y()
-        if y < REGLE:
+        if y < self._haut_visible() + REGLE:
             return _Cible("regle")
         i = int((y - REGLE) // H_PISTE)
         if 0 <= i < len(self._pistes):
@@ -784,8 +820,25 @@ class Timeline(QWidget):
         self._dessiner_fin_commande(t)
         self._dessiner_entetes(t)
         self._dessiner_aimant(t)
+        self._dessiner_regle_figee(t)
         self._dessiner_tete(t)
         p.end()
+
+    def _dessiner_regle_figee(self, t):
+        """Pistes défilées vers le bas : la règle (extrait d'aperçu, graduations, calcul en cours) est redessinée en haut
+        de la partie visible, par-dessus les pistes."""
+        if not t.v:
+            return
+        p = t.p
+        p.save()
+        p.translate(0, t.v)
+        p.setClipRect(QRectF(0, 0, t.W, REGLE))
+        p.fillRect(QRectF(0, 0, t.W, REGLE), QColor("#2b2e36"))
+        self._dessiner_apercu_charge(t)
+        self._dessiner_graduations(t)
+        self._dessiner_calcul(t)
+        p.fillRect(QRectF(t.g, 0, ENTETE, REGLE), QColor("#2b2e36"))
+        p.restore()
 
     def _dessiner_apercu_charge(self, t):
         """L'extrait d'aperçu chargé, en bleu pâle sur la règle."""
@@ -1027,10 +1080,10 @@ class Timeline(QWidget):
     def _dessiner_tete(self, t):
         p, x = t.p, self._x(self._tete)
         p.setPen(QPen(QColor("#ff5c5c"), 1.5))
-        p.drawLine(QPointF(x, 0), QPointF(x, t.H))
+        p.drawLine(QPointF(x, t.v), QPointF(x, t.H))
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#ff5c5c"))
-        p.drawPolygon(QPolygonF([QPointF(x - 6, 0), QPointF(x + 6, 0), QPointF(x, 9)]))
+        p.drawPolygon(QPolygonF([QPointF(x - 6, t.v), QPointF(x + 6, t.v), QPointF(x, t.v + 9)]))
 
     def _bloc(self, p, r, coul, ouvert, bord_gauche, bord_droit, texte, fm, vif=False):
         fond = QColor(coul)

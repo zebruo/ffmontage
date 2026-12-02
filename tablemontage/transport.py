@@ -1,15 +1,14 @@
-"""Transport sous l'aperçu, en flat design (comme le mixeur) : les afficheurs DURÉE et IMAGE et les boutons début,
+"""Transport sous l'aperçu, en flat design (comme le mixeur) : les afficheurs du temps et de l'image et les boutons début,
 recul, stop, lecture/pause, avance, boucle."""
 import bisect
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QToolButton, QWidget
 
 from .icones import icone
 
 STYLE = """
-QLabel#titre { color: #8a8f9c; font-size: 7pt; font-weight: bold; letter-spacing: 1px; }
 QLabel#temps, QLabel#image { background: #5e5b4f; color: #1a1914; border: 1px solid #3b392f; border-radius: 4px;
                              padding: 1px 10px; }
 QToolButton { background: #2f323a; border: 1px solid #3a3e48; border-radius: 3px; }
@@ -17,18 +16,6 @@ QToolButton:hover { background: #3a3e48; border-color: #4a4f5c; }
 QToolButton:pressed { background: #23252b; }
 QToolButton:checked { background: #2c4a6b; border-color: #4C9BE8; }
 """
-
-
-def _bloc(titre, contenu):
-    boite = QWidget()
-    v = QVBoxLayout(boite)
-    v.setContentsMargins(0, 0, 0, 0)
-    v.setSpacing(2)
-    etiquette = QLabel(titre)
-    etiquette.setObjectName("titre")
-    v.addWidget(etiquette)
-    v.addWidget(contenu)
-    return boite
 
 
 class Transport(QWidget):
@@ -85,7 +72,7 @@ class Transport(QWidget):
             b = QToolButton()
             b.setIcon(icone(nom))
             b.setIconSize(QSize(16, 16))
-            b.setFixedSize(36, 32)          # même hauteur que l'afficheur : les titres restent alignés
+            b.setFixedSize(36, 32)          # même hauteur que les afficheurs
             b.setToolTip(aide)
             b.setFocusPolicy(Qt.NoFocus)
             if signal is None:
@@ -113,9 +100,9 @@ class Transport(QWidget):
         ligne.setContentsMargins(6, 4, 6, 4)
         ligne.setSpacing(14)
         ligne.addStretch(1)
-        ligne.addWidget(_bloc("DURÉE", self.temps))
-        ligne.addWidget(_bloc("IMAGE", self.image))
-        ligne.addWidget(_bloc("TRANSPORT", boutons))
+        ligne.addWidget(self.temps)
+        ligne.addWidget(self.image)
+        ligne.addWidget(boutons)
         ligne.addStretch(1)
 
     def set_temps(self, t):

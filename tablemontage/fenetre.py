@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QH
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import VERSION, chemins, ffmpeg_analyse, fichier_texte, projet, reglages, son
+from .barre_raccourcis import BarreRaccourcis
+from .boutons_zoom import BoutonsZoom
 from .dialogue_projet import DialogueProjet
 from .editeur import EditeurScript
 from .fenetre_apercu import MODES_APERCU, ApercuMixin
@@ -23,7 +25,7 @@ from .fichiers import EXT_TEXTE, EditeurFichier, OngletFichiers
 from .icones import icone
 from .panneau import PanneauReglages
 from .taches import Tache
-from .timeline import Timeline
+from .timeline import CRAN_ZOOM, Timeline
 from .transport import Transport
 from .vue_apercu import VueApercu
 
@@ -261,6 +263,7 @@ class Fenetre(ApercuMixin, ExportMixin, QMainWindow):
         zone.setWidgetResizable(True)
         zone.setWidget(self.timeline)
         zone.setMinimumHeight(260)
+        BoutonsZoom(self.timeline, zone)
 
         # à gauche le panneau des réglages sur toute la hauteur ; à droite l'aperçu et les onglets, la timeline dessous
         # (tailles : disposer_par_defaut, d'après la taille de la fenêtre ; celles choisies à la souris sont gardées)
@@ -287,6 +290,7 @@ class Fenetre(ApercuMixin, ExportMixin, QMainWindow):
         self.progression.setVisible(False)
         self.l_etat = QLabel("")
         self.statusBar().addWidget(self.l_etat, 1)
+        self.statusBar().addWidget(BarreRaccourcis(), 3)      # la place du milieu
         self.statusBar().addPermanentWidget(self.l_apercu)
         self.statusBar().addPermanentWidget(self.progression)
 
@@ -398,6 +402,12 @@ class Fenetre(ApercuMixin, ExportMixin, QMainWindow):
         menu.addAction(self.a_retablir)
         menu = self.menuBar().addMenu("Affic&hage")
         menu.addAction(action("Disposition par défaut", "Ctrl+0", self.disposer_par_defaut))
+        menu.addSeparator()
+        menu.addAction(action("Zoomer la timeline", "Ctrl++|Ctrl+=", lambda: self.timeline.zoomer(CRAN_ZOOM),
+                              "zoom_plus"))
+        menu.addAction(action("Dézoomer la timeline", "Ctrl+-", lambda: self.timeline.zoomer(1 / CRAN_ZOOM),
+                              "zoom_moins"))
+        menu.addAction(action("Timeline : tout le film", "Ctrl+T", self.timeline.zoom_tout, "zoom_tout"))
         menu = self.menuBar().addMenu("&Aperçu")
         for a in (self.a_apercu, self.a_auto, self.a_arreter):
             menu.addAction(a)

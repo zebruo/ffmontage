@@ -64,9 +64,9 @@ Media added later: F5 to re-read. The script is a starting point, to be edited i
 - Built version: `TableDeMontage.exe [script.py]`.
 
 Shortcuts: Ctrl+N new project · Ctrl+O open · Ctrl+S save · F5 reload · Ctrl+Z undo · Ctrl+Y redo · F6 preview ·
-Space play/pause · Ctrl+E export · Esc stop · Ctrl+wheel on the timeline: zoom.
+Space play/pause · Ctrl+E export · Esc stop · Timeline zoom: the magnifiers in its corner, Ctrl++ / Ctrl+- (Ctrl+T: whole film) or Ctrl+wheel.
 Playhead (after clicking the timeline or the video): ←/→ one frame · Shift+←/→ 1 s · Ctrl+←/→ 10 s · Home/End.
-Under the preview, DURÉE and IMAGE: the number of the frame under the playhead, from 1 (based on `IPS`), to find
+Under the preview, the time and image displays: the number of the frame under the playhead, from 1 (based on `IPS`), to find
 that frame in the software that rendered it; if the script defines `PAS_IMAGES` (frames rendered every N), the one
 on screen: 1, 11, 21…; with `NB_IMAGES` (number of the last frame), it stays on it during a held ending; with
 `NUMEROS_IMAGES` (list of the rendered frames, the edit starting at the first one: a 150-250 portion…), their real
@@ -114,7 +114,7 @@ Tags in the comment:
 | `@couleur`, `@police`, `@position` | the same tools for a value without a track |
 | `@fichier`, `@dossier` | file / folder picker (path relative to the block's `@dossier`, otherwise to the script's folder) |
 | `@apercu=valeur` | value used only for previews (e.g. fewer frames per second) |
-| `@resultat` | (outside the block) the value at the end of the run, in the panel under "Résultats du script" |
+| `@resultat` | (outside the block) the value at the end of the run, in the panel under "Résultats du script" (section closed at first, opened by its chevron) |
 | `@nom=Nom_affiché` | the setting's name in the panel, instead of the variable name (`_` become spaces); for `W, H = …`: `@nom=Largeur,Hauteur` |
 
 A value can carry several tags (`@Animation.debut @Musique.debut`). The `_` in track names are shown as spaces.
@@ -167,6 +167,8 @@ ffmpeg's sources).
 | `tablemontage/fenetre_apercu.py`, `fenetre_export.py` | the window's preview (calculation, playback) and export, as classes it inherits from |
 | `tablemontage/panneau.py` | the settings panel |
 | `tablemontage/timeline.py` | the timeline: tracks, sounds, media, curves, transitions |
+| `tablemontage/boutons_zoom.py` | the magnifiers in the timeline corner |
+| `tablemontage/barre_raccourcis.py` | the shortcut reminder in the bottom bar |
 | `tablemontage/vue_apercu.py`, `transport.py` | the preview (text handles, grid) and its transport bar |
 | `tablemontage/editeur.py`, `fichiers.py` | the Script tab, the Files tab and the text file tabs |
 | `tablemontage/reglages.py` | reading and rewriting the settings block |

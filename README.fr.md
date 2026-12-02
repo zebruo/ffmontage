@@ -63,9 +63,9 @@ Des médias ajoutés ensuite : F5 pour relire. Le script est un point de départ
 - Version compilée : `TableDeMontage.exe [script.py]`.
 
 Raccourcis : Ctrl+N nouveau projet · Ctrl+O ouvrir · Ctrl+S enregistrer · F5 recharger · Ctrl+Z annuler · Ctrl+Y rétablir · F6 aperçu · Espace lecture/pause · Ctrl+E exporter · Échap arrêter ·
-Ctrl+molette sur la timeline : zoom.
+Zoom de la timeline : les loupes de son coin, Ctrl++ / Ctrl+- (Ctrl+T : tout le film) ou Ctrl+molette.
 Tête de lecture (après un clic sur la timeline ou la vidéo) : ←/→ une image · Maj+←/→ 1 s · Ctrl+←/→ 10 s ·
-Début/Fin. Sous l'aperçu, DURÉE et IMAGE : le numéro de l'image sous la tête, à partir de 1 (d'après `IPS`), pour
+Début/Fin. Sous l'aperçu, les afficheurs du temps et de l'image : le numéro de l'image sous la tête, à partir de 1 (d'après `IPS`), pour
 retrouver l'image dans le logiciel qui l'a rendue ; si le script définit `PAS_IMAGES` (images rendues de N en N),
 celle qui est à l'écran : 1, 11, 21… ; avec `NB_IMAGES` (numéro de la dernière image), il reste sur elle pendant
 une fin tenue ; avec `NUMEROS_IMAGES` (liste des images rendues, le montage commençant à la première : une portion
@@ -111,7 +111,7 @@ VERS = [(146.0, 151.9), (152.4, 157.1)] # (début, fin) de chaque distique @Poè
 | `@couleur`, `@police`, `@position` | les mêmes outils pour une valeur sans piste |
 | `@fichier`, `@dossier` | bouton de choix (chemin relatif au `@dossier` du bloc, sinon au dossier du script) |
 | `@apercu=valeur` | valeur utilisée seulement pour les aperçus (ex. moins d'images par seconde) |
-| `@resultat` | (hors du bloc) la valeur en fin d'exécution, dans le panneau sous « Résultats du script » |
+| `@resultat` | (hors du bloc) la valeur en fin d'exécution, dans le panneau sous « Résultats du script » (section fermée au départ, ouverte par son chevron) |
 | `@nom=Nom_affiché` | le nom du réglage dans le panneau, à la place du nom de la variable (les `_` deviennent des espaces) ; pour `W, H = …` : `@nom=Largeur,Hauteur` |
 
 Une valeur peut porter plusieurs étiquettes (`@Animation.debut @Musique.debut`). Les `_` des noms de piste
@@ -165,6 +165,8 @@ la GPL (indiquer où trouver les sources de ffmpeg).
 | `tablemontage/fenetre.py` | la fenêtre : actions, onglets, aperçu, export, enregistrement |
 | `tablemontage/panneau.py` | le panneau des réglages |
 | `tablemontage/timeline.py` | la timeline : pistes, sons, médias, courbes, transitions |
+| `tablemontage/boutons_zoom.py` | les loupes du coin de la timeline |
+| `tablemontage/barre_raccourcis.py` | le rappel des raccourcis dans la barre du bas |
 | `tablemontage/vue_apercu.py`, `transport.py` | l'aperçu (poignées des textes, grille) et sa barre de transport |
 | `tablemontage/editeur.py`, `fichiers.py` | l'onglet Script, l'onglet Fichiers et les onglets de fichiers texte |
 | `tablemontage/reglages.py` | lecture et réécriture du bloc de réglages |
