@@ -396,7 +396,12 @@ class Timeline(QWidget):
         return [float(x) for x in v if _nombre(x) is not None] if isinstance(v, (list, tuple)) else []
 
     def _bornes(self, p):
-        d = self._val(p["debut"]) if p["debut"] else (0.0 if p["duree"] else None)    # sans début : depuis 0
+        if p["debut"]:
+            d = self._val(p["debut"])
+        elif p["duree"]:
+            d = 0.0                         # une durée sans début : depuis 0
+        else:
+            d = None
         if p["fin"]:
             f = self._val(p["fin"])
         elif p["duree"] and d is not None:
@@ -463,11 +468,19 @@ class Timeline(QWidget):
         e.accept()
 
     # ───── clavier
+    def _pas_fleche(self, mods):
+        """Le pas d'une flèche : 10 s avec Ctrl, 1 s avec Maj, sinon une image du film."""
+        if mods & Qt.ControlModifier:
+            return 10.0
+        if mods & Qt.ShiftModifier:
+            return 1.0
+        return self.pas_image
+
     def touche_tete(self, e):
         """Flèches : une image (Maj : 1 s, Ctrl : 10 s) ; Début / Fin. Renvoie False si la touche n'est pas pour la tête."""
         touche, mods = e.key(), e.modifiers()
         if touche in (Qt.Key_Left, Qt.Key_Right):
-            pas = 10.0 if mods & Qt.ControlModifier else 1.0 if mods & Qt.ShiftModifier else self.pas_image
+            pas = self._pas_fleche(mods)
             t = self._tete + (pas if touche == Qt.Key_Right else -pas)
         elif touche in (Qt.Key_Home, Qt.Key_End):
             t = 0.0 if touche == Qt.Key_Home else self.duree()
