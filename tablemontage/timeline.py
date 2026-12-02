@@ -5,6 +5,8 @@ Glisser un bord ou un bloc modifie les réglages correspondants (pas de 0,1 s ; 
 lecture, d'un autre bord ou d'un repère, il s'y colle (aimant ; Maj : sans aimant). Ctrl+molette : zoom.
 Un clic ailleurs déplace la tête de lecture.
 """
+from dataclasses import dataclass
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QScrollArea, QToolTip, QWidget
@@ -45,6 +47,44 @@ TITRES_MEDIAS = {"image": "Fond", "vidéo": "Vidéo"}
 def _titre_media(genre):
     """Le titre de la rangée d'un média : Fond (image), Images (séquence), Vidéo, ou Calculé (source lavfi…)."""
     return "Images" if genre.startswith("séquence") else TITRES_MEDIAS.get(genre, "Calculé")
+
+
+GENRES_LISTE = ("lmarque", "iv_debut", "iv_fin", "iv_corps")     # un élément d'une liste (repère, intervalle)
+GENRES_REGLAGE = ("marque",) + GENRES_LISTE                      # un réglage visé directement
+GENRES_BLOC = ("debut", "fin", "corps")                           # le bloc d'une piste
+
+
+@dataclass
+class _Cible:
+    """Ce qui est sous la souris.
+    genre : regle, piste, marque, lmarque, iv_debut, iv_fin, iv_corps, debut, fin, corps (sur une piste),
+    son, media, courbe, transition, analyse (rangées du bas)."""
+    genre: str
+    piste: dict | None = None       # la piste visée
+    reglage: object = None          # le réglage d'un repère, d'une liste de repères ou d'intervalles
+    index: int = -1                 # l'élément visé dans cette liste
+    objet: object = None            # le son, le média, la courbe, les transitions ou les repères d'analyse visés
+    temps: float | None = None      # le temps sous la souris (média, courbe)
+
+
+def _rang(y, y0, hauteur, nombre):
+    """L'index de la rangée (de cette hauteur, la première en y0) qui contient y ; -1 si aucune."""
+    j = int((y - y0) // hauteur) if y >= y0 else -1
+    return j if 0 <= j < nombre else -1
+
+
+def _info_transition(c):
+    return "\n".join(tr["texte"] for tr in c.objet) or None
+
+
+def _info_son(c):
+    nom, decalage, pas, niveaux = c.objet
+    return f"Son : {nom}\n{decalage:.2f} → {decalage + len(niveaux) * pas:.2f} s (forme d'onde, lecture seule)"
+
+
+def _info_analyse(c):
+    return "\n".join(f"{iv.texte} : {iv.debut:.2f} → {iv.fin:.2f} s" if iv.fin > iv.debut
+                     else f"{iv.texte} : {iv.debut:.2f} s" for iv in c.objet[:12]) or None
 
 
 class _Toile:
@@ -365,80 +405,91 @@ class Timeline(QWidget):
 
     # ───── ce qui est sous la souris
     def _cible(self, pos):
+        """La _Cible sous le point pos, ou None (sous la dernière rangée)."""
         x, y = pos.x(), pos.y()
         if y < REGLE:
-            return ("regle",)
+            return _Cible("regle")
         i = int((y - REGLE) // H_PISTE)
         if 0 <= i < len(self._pistes):
             p = self._pistes[i]
-            for m in p["marques"]:
-                if (v := self._val(m)) is not None and abs(x - self._x(v)) <= PRISE - 1:
-                    return ("marque", p, m)
-            for r in p["listes"]:
-                for k, v in enumerate(self._liste(r)):
-                    if abs(x - self._x(v)) <= PRISE - 1:
-                        return ("lmarque", p, r, k)
-            for r in p["intervalles"]:
-                for k, (a, b) in enumerate(self._paires(r)):
-                    if abs(x - self._x(a)) <= PRISE:
-                        return ("iv_debut", p, r, k)
-                    if abs(x - self._x(b)) <= PRISE:
-                        return ("iv_fin", p, r, k)
-                    if self._x(a) < x < self._x(b):
-                        return ("iv_corps", p, r, k)
-            d, f = self._bornes(p)
-            if p["debut"] and d is not None and abs(x - self._x(d)) <= PRISE:
-                return ("debut", p)
-            if (p["fin"] or p["duree"]) and f is not None and abs(x - self._x(f)) <= PRISE:
-                return ("fin", p)
-            if d is not None and f is not None and self._x(d) < x < self._x(f):
-                return ("corps", p)
-            return ("piste", p)
-        j = int((y - self._y_son(0)) // H_SON) if y >= self._y_son(0) else -1
-        if 0 <= j < len(self._sons):
-            return ("son", self._sons[j])
-        j = int((y - self._y_media(0)) // H_MEDIA) if y >= self._y_media(0) else -1
-        if 0 <= j < len(self._medias):
-            return ("media", self._medias[j], self._t(x))
-        j = int((y - self._y_courbe(0)) // H_COURBE) if y >= self._y_courbe(0) else -1
-        if 0 <= j < len(self._courbes_libres):
-            return ("courbe", self._courbes_libres[j], self._t(x))
+            return self._cible_repere(p, x) or self._cible_intervalle(p, x) or self._cible_bloc(p, x)
+        return self._cible_rangee(x, y)
+
+    def _cible_repere(self, p, x):
+        """Un repère de la piste (seul, ou élément d'une liste) à moins de PRISE - 1 pixels."""
+        for m in p["marques"]:
+            if (v := self._val(m)) is not None and abs(x - self._x(v)) <= PRISE - 1:
+                return _Cible("marque", p, m)
+        for r in p["listes"]:
+            for k, v in enumerate(self._liste(r)):
+                if abs(x - self._x(v)) <= PRISE - 1:
+                    return _Cible("lmarque", p, r, k)
+        return None
+
+    def _cible_intervalle(self, p, x):
+        """Le début, la fin ou le corps d'un intervalle de la piste."""
+        for r in p["intervalles"]:
+            for k, (a, b) in enumerate(self._paires(r)):
+                if abs(x - self._x(a)) <= PRISE:
+                    return _Cible("iv_debut", p, r, k)
+                if abs(x - self._x(b)) <= PRISE:
+                    return _Cible("iv_fin", p, r, k)
+                if self._x(a) < x < self._x(b):
+                    return _Cible("iv_corps", p, r, k)
+        return None
+
+    def _cible_bloc(self, p, x):
+        """Le bord gauche, le bord droit ou le corps du bloc de la piste ; sinon la piste elle-même."""
+        d, f = self._bornes(p)
+        if p["debut"] and d is not None and abs(x - self._x(d)) <= PRISE:
+            return _Cible("debut", p)
+        if (p["fin"] or p["duree"]) and f is not None and abs(x - self._x(f)) <= PRISE:
+            return _Cible("fin", p)
+        if d is not None and f is not None and self._x(d) < x < self._x(f):
+            return _Cible("corps", p)
+        return _Cible("piste", p)
+
+    def _cible_rangee(self, x, y):
+        """Les rangées sous les pistes : sons, médias, courbes, transitions, analyse de la commande."""
+        if (j := _rang(y, self._y_son(0), H_SON, len(self._sons))) >= 0:
+            return _Cible("son", objet=self._sons[j])
+        if (j := _rang(y, self._y_media(0), H_MEDIA, len(self._medias))) >= 0:
+            return _Cible("media", objet=self._medias[j], temps=self._t(x))
+        if (j := _rang(y, self._y_courbe(0), H_COURBE, len(self._courbes_libres))) >= 0:
+            return _Cible("courbe", objet=self._courbes_libres[j], temps=self._t(x))
         if self._transitions and self._y_transitions() <= y < self._y_transitions() + H_TRANSITION:
             t = self._t(x)
-            return ("transition", [tr for tr in self._transitions if tr["debut"] - 0.3 <= t <= tr["fin"] + 0.3])
-        ya = self._y_analyse()
-        j = int((y - ya) // H_ANALYSE) if y >= ya else -1
-        if 0 <= j < len(self._analyse):
-            ligne, ivs = self._analyse[j]
+            return _Cible("transition", objet=[tr for tr in self._transitions
+                                                if tr["debut"] - 0.3 <= t <= tr["fin"] + 0.3])
+        if (j := _rang(y, self._y_analyse(), H_ANALYSE, len(self._analyse))) >= 0:
             t, tol = self._t(x), 4 / self._echelle()
-            return ("analyse", ligne, [iv for iv in ivs if iv.debut - tol <= t <= iv.fin + tol])
+            return _Cible("analyse", objet=[iv for iv in self._analyse[j][1] if iv.debut - tol <= t <= iv.fin + tol])
         return None
 
     def _mobilite(self, c):
-        genre = c[0]
-        if genre == "marque":
-            return _mobile(c[2])
-        if genre in ("lmarque", "iv_debut", "iv_fin", "iv_corps"):
-            return _liste_mobile(c[2])
-        if genre == "debut":
-            return _mobile(c[1]["debut"])
-        if genre == "fin":
-            return _mobile(c[1]["fin"]) if c[1]["fin"] else _mobile(c[1]["duree"])
-        if genre == "corps":
-            p = c[1]
+        """La cible peut-elle être glissée (ses réglages sont-ils des valeurs littérales du bloc) ?"""
+        p = c.piste
+        if c.genre == "marque":
+            return _mobile(c.reglage)
+        if c.genre in GENRES_LISTE:
+            return _liste_mobile(c.reglage)
+        if c.genre == "debut":
+            return _mobile(p["debut"])
+        if c.genre == "fin":
+            return _mobile(p["fin"]) if p["fin"] else _mobile(p["duree"])
+        if c.genre == "corps":
             return _mobile(p["debut"]) and (p["fin"] is None or _mobile(p["fin"]))
         return False
 
     def _reglages_de(self, c):
-        genre = c[0]
-        if genre in ("marque", "lmarque", "iv_debut", "iv_fin", "iv_corps"):
-            return [c[2]]
-        if genre == "debut":
-            return [c[1]["debut"]]
-        if genre == "fin":
-            return [c[1]["fin"] or c[1]["duree"]]
-        if genre in ("corps", "piste"):
-            p = c[1]
+        p = c.piste
+        if c.genre in GENRES_REGLAGE:
+            return [c.reglage]
+        if c.genre == "debut":
+            return [p["debut"]]
+        if c.genre == "fin":
+            return [p["fin"] or p["duree"]]
+        if c.genre in ("corps", "piste"):
             return [r for r in (p["debut"], p["fin"], p["duree"], *p["marques"], *p["intervalles"], *p["listes"]) if r]
         return []
 
@@ -449,59 +500,58 @@ class Timeline(QWidget):
         return pts[k][1]
 
     def _info(self, c):
-        if c[0] == "media":
-            m, t = c[1], c[2]
-            lignes = [f"{m['nom']} ({m['genre']}, entrée #{m['index']})", f"{m['debut']:.2f} → {m['fin']:.2f} s"]
-            for k in self._courbes_medias.get(m["index"], []):
-                v = self._valeur_courbe(k, t)
-                part = (v - k["mini"]) / (k["maxi"] - k["mini"])
-                lignes.append(f"intensité à {t:.1f} s : {part * 100:.0f} %   ({k['nom']} {k['ligne']} = {v:.3f})")
-            return "\n".join(lignes)
-        if c[0] == "courbe":
-            k, t = c[1], c[2]
-            return f"{k['nom']} {k['ligne']}\nà {t:.1f} s : {self._valeur_courbe(k, t):.3f}   " \
-                   f"(de {k['mini']:.3f} à {k['maxi']:.3f})"
-        if c[0] == "transition":
-            return "\n".join(tr["texte"] for tr in c[1]) or None
-        if c[0] == "son":
-            nom, decalage, pas, niveaux = c[1]
-            return f"Son : {nom}\n{decalage:.2f} → {decalage + len(niveaux) * pas:.2f} s (forme d'onde, lecture seule)"
-        if c[0] == "analyse":
-            return "\n".join(f"{iv.texte} : {iv.debut:.2f} → {iv.fin:.2f} s" if iv.fin > iv.debut
-                             else f"{iv.texte} : {iv.debut:.2f} s" for iv in c[2][:12]) or None
-        lignes = []
-        for r in self._reglages_de(c):
-            v = self._valeurs.get(r.nom)
-            if c[0] in ("lmarque", "iv_debut", "iv_fin", "iv_corps") and isinstance(v, (list, tuple)) and c[3] < len(v):
-                texte = f"{r.nom}[{c[3]}] = {_fmt(v[c[3]])}"
-            else:
-                texte = f"{r.nom} = {_fmt(v) if r.nom in self._valeurs else '?'}"
-            if r.hors_bloc:
-                texte += "   (valeur à la fin du script)"
-            elif not r.modifiable:
-                texte += f"   (calculé : {r.source})"
-            if r.commentaire:
-                texte += f"\n    {r.commentaire}"
-            lignes.append(texte)
+        """La bulle d'aide de la cible : la rangée (média, courbe…) ou les réglages qu'elle montre."""
+        infos = {"media": self._info_media, "courbe": self._info_courbe, "transition": _info_transition,
+                 "son": _info_son, "analyse": _info_analyse}
+        if c.genre in infos:
+            return infos[c.genre](c)
+        lignes = [self._info_reglage(r, c) for r in self._reglages_de(c)]
         return "\n".join(lignes) or None
+
+    def _info_media(self, c):
+        m, t = c.objet, c.temps
+        lignes = [f"{m['nom']} ({m['genre']}, entrée #{m['index']})", f"{m['debut']:.2f} → {m['fin']:.2f} s"]
+        for k in self._courbes_medias.get(m["index"], []):
+            v = self._valeur_courbe(k, t)
+            part = (v - k["mini"]) / (k["maxi"] - k["mini"])
+            lignes.append(f"intensité à {t:.1f} s : {part * 100:.0f} %   ({k['nom']} {k['ligne']} = {v:.3f})")
+        return "\n".join(lignes)
+
+    def _info_courbe(self, c):
+        k, t = c.objet, c.temps
+        return f"{k['nom']} {k['ligne']}\nà {t:.1f} s : {self._valeur_courbe(k, t):.3f}   " \
+               f"(de {k['mini']:.3f} à {k['maxi']:.3f})"
+
+    def _info_reglage(self, r, c):
+        """Une ligne de bulle : le réglage et sa valeur (l'élément visé pour une liste), son origine, son commentaire."""
+        v = self._valeurs.get(r.nom)
+        if c.genre in GENRES_LISTE and isinstance(v, (list, tuple)) and c.index < len(v):
+            texte = f"{r.nom}[{c.index}] = {_fmt(v[c.index])}"
+        else:
+            texte = f"{r.nom} = {_fmt(v) if r.nom in self._valeurs else '?'}"
+        if r.hors_bloc:
+            texte += "   (valeur à la fin du script)"
+        elif not r.modifiable:
+            texte += f"   (calculé : {r.source})"
+        if r.commentaire:
+            texte += f"\n    {r.commentaire}"
+        return texte
 
     # ───── souris
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
             return
         c = self._cible(e.position())
-        if c and c[0] in ("marque", "lmarque", "iv_debut", "iv_fin", "iv_corps", "debut", "fin", "corps"):
-            regs = self._reglages_de(c)
-            index = c[3] if c[0] in ("lmarque", "iv_debut", "iv_fin", "iv_corps") else -1
-            if c[0] == "corps":
-                regs = [c[1]["debut"] or c[1]["fin"] or c[1]["duree"]]
+        if c and c.genre in GENRES_REGLAGE + GENRES_BLOC:
+            p = c.piste
+            regs = [p["debut"] or p["fin"] or p["duree"]] if c.genre == "corps" else self._reglages_de(c)
             if regs and regs[0]:
-                self.choisi.emit(regs[0].nom, index)
+                self.choisi.emit(regs[0].nom, c.index)
         if c and self._mobilite(c):
             self._prise = {"cible": c, "x0": e.position().x(), "total": self._total(),
                            "depart": dict(self._valeurs), "rempl": {},
                            "bords": self._bords_mobiles(c), "points": self._points_aimants(c), "aimant": None}
-            self.setCursor(Qt.ClosedHandCursor if c[0] in ("corps", "iv_corps") else Qt.SizeHorCursor)
+            self.setCursor(Qt.ClosedHandCursor if c.genre in ("corps", "iv_corps") else Qt.SizeHorCursor)
         else:
             self._prise = {"tete": True}
             self._chercher(e.position().x())
@@ -516,10 +566,10 @@ class Timeline(QWidget):
             return
         c = self._cible(e.position())
         if c and self._mobilite(c):
-            self.setCursor(Qt.OpenHandCursor if c[0] in ("corps", "iv_corps") else Qt.SizeHorCursor)
+            self.setCursor(Qt.OpenHandCursor if c.genre in ("corps", "iv_corps") else Qt.SizeHorCursor)
         else:
             self.unsetCursor()
-        info = self._info(c) if c and c[0] not in ("regle",) else None
+        info = self._info(c) if c and c.genre != "regle" else None
         if info:
             QToolTip.showText(e.globalPosition().toPoint(), info, self)
         else:
@@ -541,15 +591,15 @@ class Timeline(QWidget):
 
     def _bords_mobiles(self, c):
         """Les temps (au départ) des bords qui bougent avec la cible."""
-        genre = c[0]
+        genre = c.genre
         if genre == "marque":
-            return [self._val(c[2])]
+            return [self._val(c.reglage)]
         if genre == "lmarque":
-            return [self._liste(c[2])[c[3]]]
+            return [self._liste(c.reglage)[c.index]]
         if genre.startswith("iv_"):
-            a, b = self._paires(c[2])[c[3]]
+            a, b = self._paires(c.reglage)[c.index]
             return {"iv_debut": [a], "iv_fin": [b], "iv_corps": [a, b]}[genre]
-        d, f = self._bornes(c[1])
+        d, f = self._bornes(c.piste)
         return [x for x in {"debut": [d], "fin": [f], "corps": [d, f]}[genre] if x is not None]
 
     def _points_aimants(self, c):
@@ -557,17 +607,17 @@ class Timeline(QWidget):
         points = [(self._tete, "tête de lecture")]
         for p in self._pistes:
             nom = p["nom"].replace("_", " ")
-            if not (c[0] in ("debut", "fin", "corps") and c[1] is p):
+            if not (c.genre in GENRES_BLOC and c.piste is p):
                 points += [(x, nom) for x in self._bornes(p) if x is not None]
-            points += [(v, nom) for m in p["marques"] if m is not (c[2] if c[0] == "marque" else None)
+            points += [(v, nom) for m in p["marques"] if m is not (c.reglage if c.genre == "marque" else None)
                        and (v := self._val(m)) is not None]
             for r in p["intervalles"]:
                 for k, (a, b) in enumerate(self._paires(r)):
-                    if not (c[0].startswith("iv_") and c[2] is r and c[3] == k):
+                    if not (c.genre.startswith("iv_") and c.reglage is r and c.index == k):
                         points += [(a, f"{nom} {k + 1}"), (b, f"{nom} {k + 1}")]
             for r in p["listes"]:
                 points += [(v, nom) for k, v in enumerate(self._liste(r))
-                           if not (c[0] == "lmarque" and c[2] is r and c[3] == k)]
+                           if not (c.genre == "lmarque" and c.reglage is r and c.index == k)]
         return points
 
     def _glisser(self, x, e):
@@ -592,11 +642,11 @@ class Timeline(QWidget):
         def cale(v):
             return round(v, 3) if aimant else round(round(v / pas) * pas, 2)
 
-        rempl, genre = {}, c[0]
+        rempl, genre = {}, c.genre
         if genre == "marque":
-            rempl[c[2].nom] = max(0.0, cale(depart[c[2].nom] + dt))
-        elif genre in ("lmarque", "iv_debut", "iv_fin", "iv_corps"):
-            r, k = c[2], c[3]
+            rempl[c.reglage.nom] = max(0.0, cale(depart[c.reglage.nom] + dt))
+        elif genre in GENRES_LISTE:
+            r, k = c.reglage, c.index
             liste = list(depart[r.nom])
             if genre == "lmarque":
                 liste[k] = max(0.0, cale(liste[k] + dt))
@@ -612,7 +662,7 @@ class Timeline(QWidget):
                 liste[k] = (a, b) if isinstance(liste[k], tuple) else [a, b]
             rempl[r.nom] = type(depart[r.nom])(liste)
         else:
-            p = c[1]
+            p = c.piste
             d0 = _nombre(depart.get(p["debut"].nom)) if p["debut"] else 0.0
             if genre in ("debut", "corps"):
                 nd = max(0.0, cale(d0 + dt))
