@@ -342,17 +342,18 @@ class Timeline(QWidget):
         proche = 3 / self._echelle()
         sortie = []
         for i, p in enumerate(self._pistes):
-            c = QColor(COULEURS[i % len(COULEURS)])
-            d, f = self._bornes(p)
-            if d is not None and d <= t <= (f if f is not None else self.duree()):
-                sortie += [(r, -1, c) for r in (p["debut"], p["fin"], p["duree"]) if r]
-            for m in p["marques"]:
-                if (v := self._val(m)) is not None and abs(v - t) <= proche:
-                    sortie.append((m, -1, c))
-            for r in p["intervalles"]:
-                sortie += [(r, k, c) for k, (a, b) in enumerate(self._paires(r)) if a <= t <= b]
-            for r in p["listes"]:
-                sortie += [(r, k, c) for k, v in enumerate(self._liste(r)) if abs(v - t) <= proche]
+            sortie += self._actifs_piste(p, QColor(COULEURS[i % len(COULEURS)]), t, proche)
+        return sortie
+
+    def _actifs_piste(self, p, c, t, proche):
+        """Ce qui, dans une piste, contient t (bloc, intervalles) ou en est à moins de proche secondes (repères)."""
+        sortie = []
+        d, f = self._bornes(p)
+        if d is not None and d <= t <= (f if f is not None else self.duree()):
+            sortie += [(r, -1, c) for r in (p["debut"], p["fin"], p["duree"]) if r]
+        sortie += [(m, -1, c) for m in p["marques"] if (v := self._val(m)) is not None and abs(v - t) <= proche]
+        sortie += [(r, k, c) for r in p["intervalles"] for k, (a, b) in enumerate(self._paires(r)) if a <= t <= b]
+        sortie += [(r, k, c) for r in p["listes"] for k, v in enumerate(self._liste(r)) if abs(v - t) <= proche]
         return sortie
 
     # ───── géométrie
