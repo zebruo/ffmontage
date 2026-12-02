@@ -163,7 +163,8 @@ ffmpeg's sources).
 |---|---|
 | `TableDeMontage.py`, `lanceur.py` | entry points (interface, running scripts) |
 | `tablemontage/application.py` | start-up: dark theme, icon, window |
-| `tablemontage/fenetre.py` | the window: actions, tabs, preview, export, saving |
+| `tablemontage/fenetre.py` | the window: actions, tabs, settings, saving |
+| `tablemontage/fenetre_apercu.py`, `fenetre_export.py` | the window's preview (calculation, playback) and export, as classes it inherits from |
 | `tablemontage/panneau.py` | the settings panel |
 | `tablemontage/timeline.py` | the timeline: tracks, sounds, media, curves, transitions |
 | `tablemontage/vue_apercu.py`, `transport.py` | the preview (text handles, grid) and its transport bar |
