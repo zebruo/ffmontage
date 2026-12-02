@@ -250,13 +250,16 @@ for k, (n, d, son) in enumerate(plans):
 VIDEOS_SONORES = len(avec_son)          # vidéos dont le son est gardé @resultat @nom=Vidéos_avec_son
 
 # ───── 5. la musique : les morceaux bout à bout (en fondu), repris s'il le faut jusqu'à la fin du film
-if MUSIQUE:
-    if not os.path.isfile(os.path.join(ICI, MUSIQUE)):
-        erreur(f"musique introuvable : {MUSIQUE}")
-    disponibles = [MUSIQUE]
-else:
-    disponibles = fichiers(SONS)
-disponibles = [(m, duree(m)) for m in disponibles]
+def musiques_choisies(choix):
+    """Le fichier choisi (réglage MUSIQUE), qui doit exister ; vide : toutes les musiques du dossier."""
+    if not choix:
+        return fichiers(SONS)
+    if not os.path.isfile(os.path.join(ICI, choix)):
+        erreur(f"musique introuvable : {choix}")
+    return [choix]
+
+
+disponibles = [(m, duree(m)) for m in musiques_choisies(MUSIQUE)]
 for m, d in disponibles:
     if d <= 0:
         print("musique illisible, laissée de côté :", m)
