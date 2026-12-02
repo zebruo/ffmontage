@@ -29,6 +29,96 @@ MODES_APERCU = [("Aperçu : film entier", None)] + [(f"Aperçu : {s} s depuis la
                                                    for s in (10, 20, 30, 40, 50, 60)]
 
 
+APERCU_PERIME = "aperçu périmé"         # l'aperçu chargé ne correspond plus au script
+SOURCE_EXPORT = "export :"              # début des lignes du journal qui viennent de l'export
+ROLES_TEXTE = ("texte", "police", "taille", "couleur", "position")      # l'apparence d'un texte du film
+
+
+def _est_nombre(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _entier_positif(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def _position_modifiable(r):
+    """Une valeur (x, y) écrite telle quelle dans le script : elle a une poignée sur l'aperçu."""
+    v = r.valeur
+    return r.modifiable and isinstance(v, (list, tuple)) and len(v) == 2 and all(_est_nombre(x) for x in v)
+
+
+def _pluriel(n):
+    return "s" if n > 1 else ""
+
+
+def _resume_enregistrement(avant, apres, modifies):
+    """« 2 réglages mis à jour : A = 1, B = 2 · 3 autres lignes modifiées » : les réglages écrits depuis la table, et
+    le nombre d'autres lignes qui ont changé (frappe dans l'éditeur)."""
+    lignes_reglages = {k for r in reglages.lire(apres).reglages if r.position for k in range(r.ligne, r.position[2] + 1)}
+    changees, supprimees = set(), 0
+    for etiquette, i1, i2, j1, j2 in difflib.SequenceMatcher(None, avant.split("\n"), apres.split("\n"),
+                                                             autojunk=False).get_opcodes():
+        if etiquette != "equal":
+            changees.update(range(j1 + 1, j2 + 1))
+            supprimees += max(0, (i2 - i1) - (j2 - j1))
+    autres = len(changees - lignes_reglages) + supprimees
+    parties = []
+    if modifies:
+        parties.append(f"{len(modifies)} réglage{_pluriel(len(modifies))} mis à jour : "
+                       + ", ".join(f"{n} = {s}" for n, _, s in modifies))
+    if autres:
+        parties.append(f"{autres} autre{_pluriel(autres)} ligne{_pluriel(autres)} modifiée{_pluriel(autres)}")
+    return " · ".join(parties) or "aucun changement de contenu"
+
+
+def _lire_capture(fichier):
+    """Le JSON écrit par le lanceur (puis supprimé) ; vide s'il manque ou s'il est illisible."""
+    try:
+        with open(fichier, encoding="utf-8") as f:
+            donnees = json.load(f)
+        os.remove(fichier)
+    except (OSError, ValueError):
+        return {"commandes": [], "valeurs": {}}
+    return donnees
+
+
+# ───── les onglets Graphe et Commande : l'arbre d'une commande ffmpeg
+def _arbre_entrees(racine, c):
+    entrees = QTreeWidgetItem(racine, ["Entrées", str(len(c.entrees))])
+    for e in c.entrees:
+        item = QTreeWidgetItem(entrees, [f"#{e.index}  {os.path.basename(e.source)[:60]}", " ".join(e.options)])
+        item.setToolTip(0, e.source)
+
+
+def _arbre_filtres(racine, c):
+    filtres = QTreeWidgetItem(racine, ["Filtres", f"{len(c.chaines)} chaînes"])
+    for ch in c.chaines:
+        titre = " ".join(f"[{x}]" for x in ch.entrees) + "  →  " + " ".join(f"[{x}]" for x in ch.sorties)
+        item = QTreeWidgetItem(filtres, [titre, " → ".join(f.nom for f in ch.filtres)])
+        item.setToolTip(1, ch.texte)
+        for f in ch.filtres:
+            args = ":".join(f"{cle}={v}" if cle else v for cle, v in f.args)
+            sous = QTreeWidgetItem(item, [f.nom, args[:300]])
+            sous.setToolTip(1, args)
+
+
+def _arbre_sortie(racine, c):
+    sortie = QTreeWidgetItem(racine, ["Sortie", c.sortie or "?"])
+    sortie.setToolTip(1, c.sortie or "")
+    for i in range(0, len(c.options_sortie) - 1, 2):
+        QTreeWidgetItem(sortie, [c.options_sortie[i], c.options_sortie[i + 1]])
+
+
+def _arbre_variables(arbre, valeurs):
+    """Les variables en MAJUSCULES du script, telles qu'elles étaient à la fin de son exécution."""
+    variables = QTreeWidgetItem(arbre, ["Variables du script", f"{len(valeurs)} (en fin d'exécution)"])
+    for nom, v in sorted(valeurs.items()):
+        texte = repr(v)
+        item = QTreeWidgetItem(variables, [nom, texte[:200]])
+        item.setToolTip(1, texte[:2000])
+
+
 class Fenetre(QMainWindow):
     def __init__(self, chemin=None):
         super().__init__()
@@ -325,6 +415,10 @@ class Fenetre(QMainWindow):
     def _etat(self, texte):
         self.l_etat.setText(texte)
 
+    def _apercu_perime(self):
+        """Le script ou un fichier qu'il lit a changé : l'aperçu chargé ne correspond plus (rien à dire sans aperçu)."""
+        self.l_apercu.setText(APERCU_PERIME if self._apercu_fichier else "")
+
     def _modifie(self):
         """Le texte de l'éditeur diffère-t-il du script sur le disque ?"""
         return self._texte_courant is not None and self.editeur.texte() != self._texte_courant
@@ -383,7 +477,7 @@ class Fenetre(QMainWindow):
         if any(os.path.normcase(f["chemin"]) == os.path.normcase(chemin) and "écrit" not in f["acces"]
                for f in self._fichiers_script):
             self._texte_capture = None          # le script lit ce fichier : on le relit
-            self.l_apercu.setText("aperçu périmé" if self._apercu_fichier else "")
+            self._apercu_perime()
             self._t_capture.start()
 
     def _fermer_onglet(self, index):
@@ -416,7 +510,7 @@ class Fenetre(QMainWindow):
             return self._echec_enregistrement(e)
         self._journal(f"Fichier enregistré : {editeur.chemin}", source="enregistrement :")
         self._texte_capture = None              # le script lit ce fichier : on le relit
-        self.l_apercu.setText("aperçu périmé" if self._apercu_fichier else "")
+        self._apercu_perime()
         self._t_capture.start()
         return True
 
@@ -520,7 +614,7 @@ class Fenetre(QMainWindow):
         chemin = os.path.abspath(chemin)
         if self.chemin and not self._confirmer_abandon("ouvrir un autre script"):
             return
-        for editeur in list(self._editeurs_fichiers.values()):     # les fichiers de l'ancien script
+        for editeur in self._editeurs_fichiers.values():           # les fichiers de l'ancien script
             self.onglets.removeTab(self.onglets.indexOf(editeur))
             self.surveillant_fichiers.removePath(editeur.chemin)
             editeur.deleteLater()
@@ -569,7 +663,7 @@ class Fenetre(QMainWindow):
         # images rendues, les fichiers qu'il lit…
         if self._texte_analyse == texte:            # (script invalide : l'erreur est déjà montrée)
             self._texte_capture = None
-            self.l_apercu.setText("aperçu périmé" if self._apercu_fichier else "")
+            self._apercu_perime()
             self._t_capture.stop()
             self._lancer_capture()
         if self.bloc and not self.bloc.trouve:
@@ -594,7 +688,7 @@ class Fenetre(QMainWindow):
         self._texte_analyse = texte
         self._appliquer_bloc(bloc)
         if texte != self._texte_capture:
-            self.l_apercu.setText("aperçu périmé" if self._apercu_fichier else "")
+            self._apercu_perime()
             self._t_capture.start()
 
     def _appliquer_bloc(self, bloc):
@@ -618,30 +712,38 @@ class Fenetre(QMainWindow):
             return
         valeurs = {r.nom: r.valeur for r in self.bloc.tous if r.connu}
         largeur, hauteur = valeurs.get("W"), valeurs.get("H")
-        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (largeur, hauteur)):
+        if _est_nombre(largeur) and _est_nombre(hauteur):
             self.vue.set_taille_film(int(largeur), int(hauteur))
+        self.vue.set_textes(self._textes_de_pistes() + self._textes_sans_piste())
 
-        def position(r):
-            v = r.valeur
-            return r.modifiable and isinstance(v, (list, tuple)) and len(v) == 2 \
-                and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
-
-        pistes, textes, t = {}, [], self.timeline.tete()
+    def _roles_par_piste(self):
+        """{piste: {rôle: réglage}} pour l'apparence des textes (@Piste.texte, .police, .taille, .couleur, .position)."""
+        pistes = {}
         for r in self.bloc.tous:
             if r.connu:
                 for piste, role in r.etiquettes:
-                    if role in ("texte", "police", "taille", "couleur", "position"):
+                    if role in ROLES_TEXTE:
                         pistes.setdefault(piste, {})[role] = r
-        for piste, roles in pistes.items():
+        return pistes
+
+    def _textes_de_pistes(self):
+        """Un texte par piste dont la position est modifiable : son réglage, son apparence (texte, police, taille,
+        couleur) et s'il est sous la tête (« actif »)."""
+        textes, t = [], self.timeline.tete()
+        for piste, roles in self._roles_par_piste().items():
             rp = roles.get("position")
-            if rp and position(rp):
+            if rp and _position_modifiable(rp):
                 apparence = {role: roles[role].valeur for role in ("texte", "police", "taille", "couleur") if role in roles}
                 textes.append({"reglage": rp.nom, "nom": piste.replace("_", " "), "position": tuple(rp.valeur),
                                "actif": self.timeline.piste_active(piste, t), **apparence})
-        for r in self.bloc.tous:        # @position seul, sans piste
-            if r.choix == "position" and not any(role == "position" for _, role in r.etiquettes) and position(r):
-                textes.append({"reglage": r.nom, "nom": r.nom, "position": tuple(r.valeur), "actif": None})
-        self.vue.set_textes(textes)
+        return textes
+
+    def _textes_sans_piste(self):
+        """Les positions étiquetées @position seul, sans piste : toujours montrées (« actif » inconnu)."""
+        return [{"reglage": r.nom, "nom": r.nom, "position": tuple(r.valeur), "actif": None}
+                for r in self.bloc.tous
+                if r.choix == "position" and not any(role == "position" for _, role in r.etiquettes)
+                and _position_modifiable(r)]
 
     def _montrer_reglage(self, nom, index):
         """Clic sur un bloc de la timeline : l'éditeur montre sa valeur."""
@@ -735,7 +837,7 @@ class Fenetre(QMainWindow):
         self._vider_attente()
         fichiers = self._fichiers_modifies()
         if fichiers:
-            if not all([self._enregistrer_fichier(e) for e in fichiers]):
+            if not self._enregistrer_fichiers(fichiers):
                 return False
             if not self._modifie():
                 noms = ", ".join(os.path.basename(e.chemin) for e in fichiers)
@@ -745,6 +847,18 @@ class Fenetre(QMainWindow):
                 return True
         if not self.chemin or not self._modifie():
             return True
+        return self._enregistrer_script()
+
+    def _enregistrer_fichiers(self, fichiers):
+        """Enregistre les fichiers ouverts modifiés, tous, même si l'un d'eux échoue ; True si tous ont réussi."""
+        reussi = True
+        for e in fichiers:
+            if not self._enregistrer_fichier(e):
+                reussi = False
+        return reussi
+
+    def _enregistrer_script(self):
+        """Écrit le texte de l'éditeur dans le script, puis dit ce qui a changé (journal, barre d'état, bulle)."""
         texte, avant = self.editeur.texte(), self._texte_courant
         modifies = self._reglages_modifies()
         try:
@@ -754,24 +868,7 @@ class Fenetre(QMainWindow):
         self._texte_courant = texte
         self.editeur.document().setModified(False)
         self._titre()
-        # le résumé : les réglages mis à jour, et les autres lignes modifiées à la main
-        lignes_reglages = {k for r in reglages.lire(texte).reglages if r.position
-                           for k in range(r.ligne, r.position[2] + 1)}
-        changees, supprimees = set(), 0
-        for etiquette, i1, i2, j1, j2 in difflib.SequenceMatcher(None, avant.split("\n"), texte.split("\n"),
-                                                                 autojunk=False).get_opcodes():
-            if etiquette != "equal":
-                changees.update(range(j1 + 1, j2 + 1))
-                supprimees += max(0, (i2 - i1) - (j2 - j1))
-        autres = len(changees - lignes_reglages) + supprimees
-        parties = []
-        if modifies:
-            parties.append(f"{len(modifies)} réglage{'s' if len(modifies) > 1 else ''} mis à jour : "
-                           + ", ".join(f"{n} = {s}" for n, _, s in modifies))
-        if autres:
-            parties.append(f"{autres} autre{'s' if autres > 1 else ''} ligne{'s' if autres > 1 else ''} "
-                           f"modifiée{'s' if autres > 1 else ''}")
-        resume = " · ".join(parties) or "aucun changement de contenu"
+        resume = _resume_enregistrement(avant, texte, modifies)     # les réglages mis à jour, et les autres lignes
         self._journal(f"Script enregistré : {resume}", source="enregistrement :")
         self._etat("Script enregistré")
         self._message(f"✓  {os.path.basename(self.chemin)} enregistré\n{resume[:400]}")
@@ -827,38 +924,62 @@ class Fenetre(QMainWindow):
         if generation != self._generations[genre]:
             return
         self._captures[genre] = None
-        try:
-            with open(fichier, encoding="utf-8") as f:
-                donnees = json.load(f)
-            os.remove(fichier)
-        except (OSError, ValueError):
-            donnees = {"commandes": [], "valeurs": {}}
+        donnees = _lire_capture(fichier)
         if code != 0:
             self._journal(f"Le script s'est arrêté avec une erreur (code {code}).", True)
         commandes = [ffmpeg_analyse.analyser(c["args"], c["cwd"]) for c in donnees["commandes"]]
         if apercu:
-            self._etat("")
-            if ensuite and commandes:
-                ensuite(commandes)
-            elif not commandes:
-                self._journal("Aucune commande ffmpeg pour l'aperçu.", True)
+            self._apercu_lu(commandes, ensuite)
             return
         self.commandes = commandes
         self._valeurs_execution = donnees.get("valeurs", {})
-        ips = self._valeurs_execution.get("IPS")
-        self.timeline.pas_image = 1 / ips if isinstance(ips, (int, float)) and ips > 0 else 0.04
-        # images rendues de N en N : le compteur suit les rendues ; il s'arrête à la dernière image du film
-        entier = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0
-        pas, nb = self._valeurs_execution.get("PAS_IMAGES"), self._valeurs_execution.get("NB_IMAGES")
-        numeros = self._valeurs_execution.get("NUMEROS_IMAGES")     # portions rendues : leurs vrais numéros
-        numeros = numeros if isinstance(numeros, list) and numeros and all(map(entier, numeros)) else None
-        debut = self._valeurs_execution.get("DEBUT_IMAGES")        # après un titre : la première image
-        debut = debut if isinstance(debut, (int, float)) and not isinstance(debut, bool) and debut > 0 else 0.0
-        self.transport.set_ips(ips if isinstance(ips, (int, float)) and ips > 0 else None,
-                               pas if entier(pas) else 1, nb if entier(nb) else None, numeros, debut)
+        self._regler_transport()
         self._appliquer_bloc(reglages.lire(self._texte_analyse or self.editeur.texte()))
         self._afficher_commandes()
         c = commandes[-1] if commandes else None
+        self._afficher_analyse(c)
+        self._fichiers_script = donnees.get("fichiers", [])
+        self.fichiers.afficher(os.path.dirname(self.chemin), self._fichiers_script, c)
+        self._surveiller_fichiers_lus()
+        if not commandes:
+            self._journal("Aucune commande ffmpeg trouvée : le script appelle-t-il ffmpeg par subprocess ?", True)
+            self._etat("Aucune commande ffmpeg")
+            return
+        self._etat_commandes(commandes)
+        if self.a_auto.isChecked():
+            self.lancer_apercu()
+
+    def _etat_commandes(self, commandes):
+        """La barre d'état après la lecture du script : le nombre de commandes ffmpeg et la durée de la dernière."""
+        duree = commandes[-1].duree
+        texte = f"{len(commandes)} commande(s) ffmpeg"
+        self._etat(f"{texte} · durée {duree:.2f} s" if duree else texte)
+
+    def _apercu_lu(self, commandes, ensuite):
+        """La lecture du script avec les valeurs @apercu est finie : on calcule l'aperçu (ensuite), s'il y a une commande."""
+        self._etat("")
+        if ensuite and commandes:
+            ensuite(commandes)
+        elif not commandes:
+            self._journal("Aucune commande ffmpeg pour l'aperçu.", True)
+
+    def _regler_transport(self):
+        """Le pas des flèches et le compteur d'images de la barre de transport, d'après les variables du script
+        (IPS ; images rendues de N en N : PAS_IMAGES, NB_IMAGES, NUMEROS_IMAGES, DEBUT_IMAGES)."""
+        valeurs = self._valeurs_execution
+        ips = valeurs.get("IPS")
+        ips_valide = isinstance(ips, (int, float)) and ips > 0
+        self.timeline.pas_image = 1 / ips if ips_valide else 0.04
+        pas, nb = valeurs.get("PAS_IMAGES"), valeurs.get("NB_IMAGES")
+        numeros = valeurs.get("NUMEROS_IMAGES")                     # portions rendues : leurs vrais numéros
+        numeros = numeros if isinstance(numeros, list) and numeros and all(map(_entier_positif, numeros)) else None
+        debut = valeurs.get("DEBUT_IMAGES")                         # après un titre : la première image
+        debut = debut if _est_nombre(debut) and debut > 0 else 0.0
+        self.transport.set_ips(ips if ips_valide else None, pas if _entier_positif(pas) else 1,
+                               nb if _entier_positif(nb) else None, numeros, debut)
+
+    def _afficher_analyse(self, c):
+        """Les sons, médias, courbes, fondus et repères de la dernière commande, sur la timeline."""
         self.calcul_son.lancer(son.sources_audio(c) if c else [], chemins.trouver_ffmpeg())
         duree = (c.duree if c and c.duree else None) or self.timeline.duree()
         medias = ffmpeg_analyse.medias(c, duree) if c else []
@@ -866,48 +987,23 @@ class Fenetre(QMainWindow):
         self.timeline.set_medias(medias, courbes, ffmpeg_analyse.transitions(c) if c else [])
         self.timeline.set_analyse(c.intervalles() if c else [], c.duree if c else None,
                                   ffmpeg_analyse.noms_lignes(c, courbes) if c else {})
-        self._fichiers_script = donnees.get("fichiers", [])
-        self.fichiers.afficher(os.path.dirname(self.chemin), self._fichiers_script, c)
+
+    def _surveiller_fichiers_lus(self):
+        """Les fichiers que le script lit sont surveillés : une modification ailleurs fait relire le script."""
         lus = {f["chemin"] for f in self._fichiers_script if "écrit" not in f["acces"] and os.path.exists(f["chemin"])}
         surveilles = set(self.surveillant_fichiers.files())
-        if lus - surveilles:            # surveillés : une modification ailleurs fait relire le script
+        if lus - surveilles:
             self.surveillant_fichiers.addPaths(sorted(lus - surveilles))
-        if not commandes:
-            self._journal("Aucune commande ffmpeg trouvée : le script appelle-t-il ffmpeg par subprocess ?", True)
-            self._etat("Aucune commande ffmpeg")
-            return
-        self._etat(f"{len(commandes)} commande(s) ffmpeg · durée {c.duree:.2f} s" if c.duree else
-                   f"{len(commandes)} commande(s) ffmpeg")
-        if self.a_auto.isChecked():
-            self.lancer_apercu()
 
     def _afficher_commandes(self):
         self.arbre.clear()
         for k, c in enumerate(self.commandes):
             racine = QTreeWidgetItem(self.arbre, [f"Commande {k + 1}", os.path.basename(c.sortie or "")])
-            entrees = QTreeWidgetItem(racine, ["Entrées", str(len(c.entrees))])
-            for e in c.entrees:
-                item = QTreeWidgetItem(entrees, [f"#{e.index}  {os.path.basename(e.source)[:60]}", " ".join(e.options)])
-                item.setToolTip(0, e.source)
-            filtres = QTreeWidgetItem(racine, ["Filtres", f"{len(c.chaines)} chaînes"])
-            for ch in c.chaines:
-                titre = " ".join(f"[{x}]" for x in ch.entrees) + "  →  " + " ".join(f"[{x}]" for x in ch.sorties)
-                item = QTreeWidgetItem(filtres, [titre, " → ".join(f.nom for f in ch.filtres)])
-                item.setToolTip(1, ch.texte)
-                for f in ch.filtres:
-                    args = ":".join(f"{cle}={v}" if cle else v for cle, v in f.args)
-                    sous = QTreeWidgetItem(item, [f.nom, args[:300]])
-                    sous.setToolTip(1, args)
-            sortie = QTreeWidgetItem(racine, ["Sortie", c.sortie or "?"])
-            sortie.setToolTip(1, c.sortie or "")
-            for i in range(0, len(c.options_sortie) - 1, 2):
-                QTreeWidgetItem(sortie, [c.options_sortie[i], c.options_sortie[i + 1]])
+            _arbre_entrees(racine, c)
+            _arbre_filtres(racine, c)
+            _arbre_sortie(racine, c)
         if self._valeurs_execution:
-            variables = QTreeWidgetItem(self.arbre, ["Variables du script", f"{len(self._valeurs_execution)} (en fin d'exécution)"])
-            for nom, v in sorted(self._valeurs_execution.items()):
-                texte = repr(v)
-                item = QTreeWidgetItem(variables, [nom, texte[:200]])
-                item.setToolTip(1, texte[:2000])
+            _arbre_variables(self.arbre, self._valeurs_execution)
         self.arbre.expandToDepth(1)
         if self.arbre.topLevelItemCount():
             self.arbre.topLevelItem(self.arbre.topLevelItemCount() - 1).setExpanded(False)
@@ -934,19 +1030,42 @@ class Fenetre(QMainWindow):
             self._journal("La dernière commande ffmpeg n'a pas de fichier de sortie reconnaissable.", True)
             return
         ffmpeg = chemins.trouver_ffmpeg()
-        etapes = []
-        for p in commandes[:-1]:        # commandes préparatoires dont le fichier manque
-            if p.sortie and not os.path.exists(os.path.join(p.cwd, p.sortie)):
-                if "-" in [p.args[i + 1] for i, a in enumerate(p.args[:-1]) if a == "-i"]:
-                    self._journal(f"Commande préparatoire non rejouable (données sur l'entrée standard) : {p.sortie}", True)
-                    continue
-                etapes.append(([ffmpeg, *p.args[1:]], p.cwd, None))
+        etapes = self._etapes_preparatoires(commandes[:-1], ffmpeg)
         _, extrait = MODES_APERCU[self.mode_apercu.currentIndex()]
+        debut, duree = self._extrait_apercu(c, extrait)
+        sortie = self._fichier_apercu(c)
+        args, note = ffmpeg_analyse.commande_apercu(c.args, sortie, ffmpeg, debut if extrait else 0.0,
+                                                    duree if extrait else None, c)
+        etapes.append((args, c.cwd, (sortie, debut, duree)))
+        self._journal(f"Aperçu de {debut:.1f} à {debut + (duree or 0):.1f} s" + (f" — {note}" if note else "") + "…",
+                      source="aperçu :")
+        self._enchainer_apercu(etapes, time.time())
+
+    def _etapes_preparatoires(self, preparatoires, ffmpeg):
+        """Les commandes qui précèdent la dernière et dont le fichier de sortie manque : à rejouer d'abord (sauf celles
+        qui lisent l'entrée standard, qu'on ne peut pas rejouer)."""
+        etapes = []
+        for p in preparatoires:
+            if not p.sortie or os.path.exists(os.path.join(p.cwd, p.sortie)):
+                continue
+            if "-" in [p.args[i + 1] for i, a in enumerate(p.args[:-1]) if a == "-i"]:
+                self._journal(f"Commande préparatoire non rejouable (données sur l'entrée standard) : {p.sortie}", True)
+                continue
+            etapes.append(([ffmpeg, *p.args[1:]], p.cwd, None))
+        return etapes
+
+    def _extrait_apercu(self, c, extrait):
+        """(début, durée) de l'aperçu : le film entier, ou « extrait » secondes depuis la tête (début ramené dans le
+        film : une seconde avant sa fin au plus tard)."""
         debut = self.timeline.tete() if extrait else 0.0
         total = c.duree or self.timeline.duree()
         if extrait and total:
             debut = max(0.0, min(debut, total - 1))
         duree = min(extrait, total - debut) if extrait and total else (extrait or total)
+        return debut, duree
+
+    def _fichier_apercu(self, c):
+        """Le fichier du prochain aperçu (numéroté) ; les anciens sont supprimés, sauf celui qui est chargé."""
         self._numero_apercu += 1
         dossier = chemins.dossier_donnees() / "apercus"
         dossier.mkdir(exist_ok=True)
@@ -956,51 +1075,14 @@ class Fenetre(QMainWindow):
                     ancien.unlink()
                 except OSError:
                     pass
-        sortie = str(dossier / f"apercu_{self._numero_apercu}{os.path.splitext(c.sortie)[1] or '.mp4'}")
-        args, note = ffmpeg_analyse.commande_apercu(c.args, sortie, ffmpeg, debut if extrait else 0.0,
-                                                    duree if extrait else None, c)
-        etapes.append((args, c.cwd, (sortie, debut, duree)))
-        self._journal(f"Aperçu de {debut:.1f} à {debut + (duree or 0):.1f} s" + (f" — {note}" if note else "") + "…",
-                      source="aperçu :")
-        self._enchainer_apercu(etapes, time.time())
+        return str(dossier / f"apercu_{self._numero_apercu}{os.path.splitext(c.sortie)[1] or '.mp4'}")
 
     def _enchainer_apercu(self, etapes, depart):
         args, cwd, final = etapes[0]
         tache = Tache(args, cwd=cwd, env=chemins.environnement(), parent=self)
         duree = final[2] if final else None
-
-        def ligne(texte, err):
-            t = None if err else temps_progression(texte)
-            if t is None:
-                self._journal(texte, err, "ffmpeg :")
-            elif final and t >= 0:              # les autres lignes de -progress (t = -1) ne changent rien
-                self._progresser(t, duree)
-                if duree:
-                    self.timeline.set_calcul(final[1], final[1] + duree, t / duree)
-
-        def fini(code):
-            if tache is self._apercu:
-                self.timeline.set_calcul(None, None, None)
-            if tache.arretee or tache is not self._apercu:
-                self._occupe()
-                return
-            if code != 0:
-                self._journal(f"ffmpeg a échoué (code {code}).", True, "aperçu :")
-                self._apercu = None
-                self._occupe()
-                self._etat("Aperçu en échec : voir le journal")
-                self.onglets.setCurrentWidget(self.journal)
-                return
-            if len(etapes) > 1:
-                self._enchainer_apercu(etapes[1:], depart)
-                return
-            self._apercu = None
-            self._occupe()
-            self._charger_apercu(*final)
-            self._etat(f"Aperçu calculé en {time.time() - depart:.1f} s")
-
-        tache.ligne.connect(ligne)
-        tache.fini.connect(fini)
+        tache.ligne.connect(lambda texte, err: self._ligne_apercu(final, duree, texte, err))
+        tache.fini.connect(lambda code: self._fin_apercu(tache, etapes, depart, code))
         self._apercu = tache
         self._progresser(0, duree)
         if final and duree:
@@ -1008,6 +1090,38 @@ class Fenetre(QMainWindow):
         self._etat("Calcul de l'aperçu…")
         tache.lancer()
         self._occupe()
+
+    def _ligne_apercu(self, final, duree, texte, err):
+        """Une ligne de ffmpeg pendant l'aperçu : un message, ou la progression (secondes déjà calculées)."""
+        t = None if err else temps_progression(texte)
+        if t is None:
+            self._journal(texte, err, "ffmpeg :")
+        elif final and t >= 0:              # les autres lignes de -progress (t = -1) ne changent rien
+            self._progresser(t, duree)
+            if duree:
+                self.timeline.set_calcul(final[1], final[1] + duree, t / duree)
+
+    def _fin_apercu(self, tache, etapes, depart, code):
+        """Une étape de l'aperçu est finie : la suivante, l'échec, ou l'aperçu à charger."""
+        if tache is self._apercu:
+            self.timeline.set_calcul(None, None, None)
+        if tache.arretee or tache is not self._apercu:
+            self._occupe()
+            return
+        if code != 0:
+            self._journal(f"ffmpeg a échoué (code {code}).", True, "aperçu :")
+            self._apercu = None
+            self._occupe()
+            self._etat("Aperçu en échec : voir le journal")
+            self.onglets.setCurrentWidget(self.journal)
+            return
+        if len(etapes) > 1:
+            self._enchainer_apercu(etapes[1:], depart)
+            return
+        self._apercu = None
+        self._occupe()
+        self._charger_apercu(*etapes[0][2])
+        self._etat(f"Aperçu calculé en {time.time() - depart:.1f} s")
 
     def _charger_apercu(self, fichier, debut, duree):
         self._position_a_restaurer = max(0.0, self.timeline.tete() - debut)
@@ -1078,23 +1192,9 @@ class Fenetre(QMainWindow):
         if not self.chemin or (self._export and self._export.en_cours()):
             return
         self._quitter_champ()
-        if self._attente:
-            self._t_ecriture.stop()
-            self._ecrire()
-        if self._modifie():
-            boite = QMessageBox(QMessageBox.Question, "Modifications non enregistrées",
-                                "Le script a des modifications non enregistrées. Les enregistrer avant d'exporter ?",
-                                parent=self)
-            oui = boite.addButton("Enregistrer et exporter", QMessageBox.AcceptRole)
-            sans = boite.addButton("Exporter sans enregistrer", QMessageBox.DestructiveRole)
-            boite.addButton("Annuler", QMessageBox.RejectRole)
-            boite.setDefaultButton(oui)
-            boite.exec()
-            if boite.clickedButton() is oui:
-                if not self.enregistrer():
-                    return
-            elif boite.clickedButton() is not sans:
-                return
+        self._vider_attente()
+        if self._modifie() and not self._confirmer_export():
+            return
         choix = self._choisir_export()
         if choix is None:
             return
@@ -1103,44 +1203,61 @@ class Fenetre(QMainWindow):
         tache = Tache(chemins.commande_lanceur("execute", self.chemin, *options, *self._option_source()),
                       cwd=os.path.dirname(self.chemin), env=chemins.environnement(), parent=self)
         depart = time.time()
-
-        def ligne(texte, err):
-            t = None if err else temps_progression(texte)
-            if t is None:
-                self._journal(texte, err, "export :")
-            elif t >= 0:
-                self._progresser(t, total)
-                self.timeline.set_calcul(0.0, total, t / total if total else 0, "Export")
-                self._etat(f"Export en cours : {min(100, t / total * 100):.0f} %" if total else "Export en cours…")
-
-        def fini(code):
-            self._export = None
-            self._occupe()
-            self.timeline.set_calcul(None, None, None)
-            if tache.arretee:
-                self._journal("Export arrêté.", True)
-                self._etat("Export arrêté")
-            elif code == 0:
-                self._journal(f"Export terminé en {time.time() - depart:.0f} s : {sortie}", source="export :")
-                self._etat("Export terminé")
-                self._message(f"✓  Film exporté en {time.time() - depart:.0f} s\n{os.path.basename(sortie)}\n"
-                              f"{os.path.dirname(sortie)}")
-            else:
-                self._journal(f"L'export a échoué (code {code}).", True, "export :")
-                self._etat("Export en échec : voir le journal")
-                self.onglets.setCurrentWidget(self.journal)
-
-        tache.ligne.connect(ligne)
-        tache.fini.connect(fini)
+        tache.ligne.connect(lambda texte, err: self._ligne_export(total, texte, err))
+        tache.fini.connect(lambda code: self._fin_export(tache, depart, sortie, code))
         self._export = tache
         self._journal(f"Export vers {sortie} ({ffmpeg_analyse.FORMATS[format_][0]}) : lancement du script…",
-                      source="export :")
+                      source=SOURCE_EXPORT)
         self._etat("Export en cours…")
         self.onglets.setCurrentWidget(self.journal)
         tache.lancer()
         self._progresser(0, total)
         self.timeline.set_calcul(0.0, total, 0.0, "Export")
         self._occupe()
+
+    def _confirmer_export(self):
+        """Le script a des modifications non enregistrées : les enregistrer avant d'exporter, exporter sans les
+        enregistrer, ou annuler. Renvoie False pour annuler (ou si l'enregistrement échoue)."""
+        boite = QMessageBox(QMessageBox.Question, "Modifications non enregistrées",
+                            "Le script a des modifications non enregistrées. Les enregistrer avant d'exporter ?",
+                            parent=self)
+        oui = boite.addButton("Enregistrer et exporter", QMessageBox.AcceptRole)
+        sans = boite.addButton("Exporter sans enregistrer", QMessageBox.DestructiveRole)
+        boite.addButton("Annuler", QMessageBox.RejectRole)
+        boite.setDefaultButton(oui)
+        boite.exec()
+        clic = boite.clickedButton()
+        if clic is oui:
+            return self.enregistrer()
+        return clic is sans
+
+    def _ligne_export(self, total, texte, err):
+        """Une ligne du script pendant l'export : un message, ou la progression de ffmpeg."""
+        t = None if err else temps_progression(texte)
+        if t is None:
+            self._journal(texte, err, SOURCE_EXPORT)
+        elif t >= 0:
+            self._progresser(t, total)
+            self.timeline.set_calcul(0.0, total, t / total if total else 0, "Export")
+            self._etat(f"Export en cours : {min(100, t / total * 100):.0f} %" if total else "Export en cours…")
+
+    def _fin_export(self, tache, depart, sortie, code):
+        """L'export est fini : arrêté, réussi (message avec le film) ou en échec."""
+        self._export = None
+        self._occupe()
+        self.timeline.set_calcul(None, None, None)
+        if tache.arretee:
+            self._journal("Export arrêté.", True)
+            self._etat("Export arrêté")
+        elif code == 0:
+            self._journal(f"Export terminé en {time.time() - depart:.0f} s : {sortie}", source=SOURCE_EXPORT)
+            self._etat("Export terminé")
+            self._message(f"✓  Film exporté en {time.time() - depart:.0f} s\n{os.path.basename(sortie)}\n"
+                          f"{os.path.dirname(sortie)}")
+        else:
+            self._journal(f"L'export a échoué (code {code}).", True, SOURCE_EXPORT)
+            self._etat("Export en échec : voir le journal")
+            self.onglets.setCurrentWidget(self.journal)
 
     def _choisir_export(self):
         """Emplacement, nom et format du film. Renvoie (fichier, format, options du lanceur) ou None (annulé)."""
