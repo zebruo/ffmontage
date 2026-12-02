@@ -7,6 +7,10 @@ __pycache__/
 build/
 dist/
 
+# tests de référence : états figés et captures (données des films, vignettes : jamais dans le dépôt)
+tests/etats/
+tests/sorties/
+
 # données d'une version portable (préférences, aperçus)
 donnees/
 portable.txt
