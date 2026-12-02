@@ -117,7 +117,8 @@ def capturer(dossier_etat, sortie):
     bloc = etat["bloc"]
     t.set_recalcul(lambda rempl: reglages.recalculer(bloc, rempl))
     emis = []
-    t.modifie.connect(lambda d: emis.append(["modifie", _json(d)]))
+    # repr en plus du JSON : le JSON écrit pareil un tuple et une liste, repr les distingue
+    t.modifie.connect(lambda d: emis.append(["modifie", _json(d), repr(dict(sorted(d.items())))]))
     t.choisi.connect(lambda nom, k: emis.append(["choisi", nom, k]))
     t.deplacement.connect(lambda v: emis.append(["deplacement", round(v, 6)]))
     res = {"script": etat["script"]}

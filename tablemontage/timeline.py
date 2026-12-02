@@ -87,6 +87,67 @@ def _info_analyse(c):
                      else f"{iv.texte} : {iv.debut:.2f} s" for iv in c.objet[:12]) or None
 
 
+# ───── glissement : les nouvelles valeurs (fonctions pures, appelées par Timeline._glisser)
+def _calage(aimant, pas):
+    """La fonction d'arrondi d'un temps glissé : au millième s'il est aimanté (collé exactement), sinon au pas."""
+    if aimant:
+        return lambda v: round(v, 3)
+    return lambda v: round(round(v / pas) * pas, 2)
+
+
+def _liste_glissee(c, liste_depart, dt, cale):
+    """La liste (repères ou intervalles) après le glissement de son élément c.index ; même type que la liste de
+    départ, et chaque paire garde son type (tuple ou liste)."""
+    liste, k = list(liste_depart), c.index
+    if c.genre == "lmarque":
+        liste[k] = max(0.0, cale(liste[k] + dt))
+    else:
+        a, b = _intervalle_glisse(c.genre, float(liste[k][0]), float(liste[k][1]), dt, cale)
+        liste[k] = (a, b) if isinstance(liste[k], tuple) else [a, b]
+    return type(liste_depart)(liste)
+
+
+def _intervalle_glisse(genre, a, b, dt, cale):
+    """(début, fin) d'un intervalle dont on glisse le début, la fin ou le corps (il garde alors sa durée)."""
+    if genre == "iv_debut":
+        return min(b, max(0.0, cale(a + dt))), b
+    if genre == "iv_fin":
+        return a, max(a, cale(b + dt))
+    na = max(0.0, cale(a + dt))
+    return na, round(b + na - a, 3)
+
+
+def _bloc_glisse(c, depart, dt, cale):
+    """{réglage: valeur} du bloc d'une piste dont on glisse le début, le corps (début et fin ensemble) ou la fin."""
+    p = c.piste
+    d0 = _nombre(depart.get(p["debut"].nom)) if p["debut"] else 0.0
+    if c.genre == "fin":
+        r = p["fin"] or p["duree"]
+        nv = max(0.0, cale(depart[r.nom] + dt))
+        if p["fin"] and p["debut"]:
+            nv = max(nv, d0)                # la fin ne passe pas avant le début
+        return {r.nom: nv}
+    nd = max(0.0, cale(d0 + dt))
+    if c.genre == "corps":
+        rempl = {p["debut"].nom: nd}
+        if p["fin"]:
+            rempl[p["fin"].nom] = round(depart[p["fin"].nom] + nd - d0, 3)
+        return rempl
+    fin = _nombre(depart.get(p["fin"].nom)) if p["fin"] else None
+    if fin is not None:
+        nd = min(nd, fin)                   # le début ne passe pas après la fin
+    rempl = {p["debut"].nom: nd}
+    if p["duree"] and not p["fin"] and _mobile(p["duree"]):
+        rempl[p["duree"].nom] = max(0.0, round(depart[p["duree"].nom] - (nd - d0), 3))   # la fin ne bouge pas
+    return rempl
+
+
+def _entiers_gardes(rempl, depart):
+    """Une valeur entière au départ reste un entier."""
+    return {nom: int(round(v)) if isinstance(depart.get(nom), int) and not isinstance(depart.get(nom), bool) else v
+            for nom, v in rempl.items()}
+
+
 class _Toile:
     """Ce que partagent les étapes du dessin : le pinceau, la taille, le bord gauche visible (en-têtes), les polices."""
 
@@ -621,67 +682,24 @@ class Timeline(QWidget):
         return points
 
     def _glisser(self, x, e):
+        """Pendant un glissement : les nouvelles valeurs de la cible (aimantées, ou calées sur le pas), suivies en
+        direct ; elles sont envoyées au lâcher (mouseReleaseEvent)."""
         prise, c = self._prise, self._prise["cible"]
         depart = prise["depart"]
         dt = (x - prise["x0"]) / self._echelle()
-        pas = 0.01 if e.modifiers() & Qt.AltModifier else 0.1
-
-        # aimant : le bord glissé le plus proche d'un point (à moins de AIMANT pixels) s'y colle exactement
         aimant = None
         if not e.modifiers() & Qt.ShiftModifier:
-            seuil, meilleur = AIMANT / self._echelle(), None
-            for bord in prise["bords"]:
-                for t, nom in prise["points"]:
-                    ecart = abs(bord + dt - t)
-                    if ecart <= seuil and (meilleur is None or ecart < meilleur[0]):
-                        meilleur = (ecart, t - bord, t, nom)
-            if meilleur:
-                dt, aimant = meilleur[1], meilleur[2:]
+            dt, aimant = self._aimanter(prise, dt)
         prise["aimant"] = aimant
-
-        def cale(v):
-            return round(v, 3) if aimant else round(round(v / pas) * pas, 2)
-
-        rempl, genre = {}, c.genre
-        if genre == "marque":
-            rempl[c.reglage.nom] = max(0.0, cale(depart[c.reglage.nom] + dt))
-        elif genre in GENRES_LISTE:
-            r, k = c.reglage, c.index
-            liste = list(depart[r.nom])
-            if genre == "lmarque":
-                liste[k] = max(0.0, cale(liste[k] + dt))
-            else:
-                a, b = float(liste[k][0]), float(liste[k][1])
-                if genre == "iv_debut":
-                    a = min(b, max(0.0, cale(a + dt)))
-                elif genre == "iv_fin":
-                    b = max(a, cale(b + dt))
-                else:
-                    na = max(0.0, cale(a + dt))
-                    a, b = na, round(b + na - a, 3)
-                liste[k] = (a, b) if isinstance(liste[k], tuple) else [a, b]
-            rempl[r.nom] = type(depart[r.nom])(liste)
+        pas = 0.01 if e.modifiers() & Qt.AltModifier else 0.1
+        cale = _calage(aimant, pas)
+        if c.genre == "marque":
+            rempl = {c.reglage.nom: max(0.0, cale(depart[c.reglage.nom] + dt))}
+        elif c.genre in GENRES_LISTE:
+            rempl = {c.reglage.nom: _liste_glissee(c, depart[c.reglage.nom], dt, cale)}
         else:
-            p = c.piste
-            d0 = _nombre(depart.get(p["debut"].nom)) if p["debut"] else 0.0
-            if genre in ("debut", "corps"):
-                nd = max(0.0, cale(d0 + dt))
-                if genre == "debut" and p["fin"] and _nombre(depart.get(p["fin"].nom)) is not None:
-                    nd = min(nd, _nombre(depart[p["fin"].nom]))
-                rempl[p["debut"].nom] = nd
-                if genre == "debut" and p["duree"] and not p["fin"] and _mobile(p["duree"]):
-                    rempl[p["duree"].nom] = max(0.0, round(depart[p["duree"].nom] - (nd - d0), 3))
-                if genre == "corps" and p["fin"]:
-                    rempl[p["fin"].nom] = round(depart[p["fin"].nom] + nd - d0, 3)
-            else:
-                r = p["fin"] or p["duree"]
-                nv = max(0.0, cale(depart[r.nom] + dt))
-                if p["fin"] and p["debut"]:
-                    nv = max(nv, d0)
-                rempl[r.nom] = nv
-        for nom, v in rempl.items():        # un entier reste un entier
-            if isinstance(depart.get(nom), int) and not isinstance(depart.get(nom), bool):
-                rempl[nom] = int(round(v))
+            rempl = _bloc_glisse(c, depart, dt, cale)
+        rempl = _entiers_gardes(rempl, depart)
         prise["rempl"] = rempl
         self._valeurs = {**depart, **(self._recalcul(rempl) if self._recalcul else rempl)}
         self.update()
@@ -689,6 +707,17 @@ class Timeline(QWidget):
         if aimant:
             info += f"\n⇥ collé à : {aimant[1]} ({aimant[0]:.3f} s)"
         QToolTip.showText(e.globalPosition().toPoint(), info, self)
+
+    def _aimanter(self, prise, dt):
+        """Le bord glissé le plus proche d'un point d'aimant (à moins de AIMANT pixels) s'y colle exactement :
+        (nouveau décalage, (temps, nom du point)) ; (dt, None) si aucun point n'est assez près."""
+        seuil, meilleur = AIMANT / self._echelle(), None
+        for bord in prise["bords"]:
+            for t, nom in prise["points"]:
+                ecart = abs(bord + dt - t)
+                if ecart <= seuil and (meilleur is None or ecart < meilleur[0]):
+                    meilleur = (ecart, t - bord, t, nom)
+        return (meilleur[1], meilleur[2:]) if meilleur else (dt, None)
 
     # ───── dessin
     # Un seul pinceau (QPainter) traverse toutes les étapes, dans cet ordre : chacune peut compter sur l'état (police,
