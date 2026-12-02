@@ -32,6 +32,37 @@ def _liste_mobile(r):
     return r is not None and r.modifiable and isinstance(r.valeur, (list, tuple))
 
 
+def _etiquette_temps(t, pas):
+    """« 1:05 », ou « 1:05.2 » quand les graduations sont plus fines que la seconde."""
+    if pas < 1:
+        return f"{int(t // 60)}:{t % 60:04.1f}"
+    return f"{int(t // 60)}:{int(round(t % 60)):02d}"
+
+
+TITRES_MEDIAS = {"image": "Fond", "vidéo": "Vidéo"}
+
+
+def _titre_media(genre):
+    """Le titre de la rangée d'un média : Fond (image), Images (séquence), Vidéo, ou Calculé (source lavfi…)."""
+    return "Images" if genre.startswith("séquence") else TITRES_MEDIAS.get(genre, "Calculé")
+
+
+class _Toile:
+    """Ce que partagent les étapes du dessin : le pinceau, la taille, le bord gauche visible (en-têtes), les polices."""
+
+    def __init__(self, timeline, pinceau):
+        self.p = pinceau
+        self.W, self.H = timeline.width(), timeline.height()
+        self.g = timeline._gauche_visible()
+        self.total = timeline._duree_vue()
+        self.petite = timeline.font()
+        self.petite.setPointSizeF(8)
+        self.normale = timeline.font()
+        self.normale.setPointSizeF(9)
+        self.fm = QFontMetrics(self.petite)
+        self.fmn = QFontMetrics(self.normale)
+
+
 def _fmt(v):
     if isinstance(v, float):
         return f"{v:.3f}".rstrip("0").rstrip(".")
@@ -69,6 +100,7 @@ class Timeline(QWidget):
         self._textes_pistes = {}    # {piste: texte}
         self._prise = None
         self._recalcul = None
+        self._suit_defilement = False
         self._ajuster_hauteur()
 
     # ───── données
@@ -286,6 +318,16 @@ class Timeline(QWidget):
         while w is not None and not isinstance(w, QScrollArea):
             w = w.parent()
         return w
+
+    def showEvent(self, e):
+        """Les en-têtes sont dessinés au bord gauche de la partie visible : Qt, en faisant défiler, ne redessine que la
+        bande découverte et laisse les anciens exemplaires (noms de pistes répétés, bandes coupées). Un redessin complet
+        à chaque défilement l'évite."""
+        super().showEvent(e)
+        zone = self._zone()
+        if zone is not None and not self._suit_defilement:
+            zone.horizontalScrollBar().valueChanged.connect(self.update)
+            self._suit_defilement = True
 
     def wheelEvent(self, e):
         zone = self._zone()
@@ -599,88 +641,115 @@ class Timeline(QWidget):
         QToolTip.showText(e.globalPosition().toPoint(), info, self)
 
     # ───── dessin
+    # Un seul pinceau (QPainter) traverse toutes les étapes, dans cet ordre : chacune peut compter sur l'état (police,
+    # trait, remplissage) laissé par les précédentes. Changer l'ordre peut donc changer le dessin.
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        W, H = self.width(), self.height()
-        g = self._gauche_visible()
+        t = _Toile(self, p)
         p.fillRect(self.rect(), QColor("#1d1f24"))
-        p.fillRect(QRectF(0, 0, W, REGLE), QColor("#2b2e36"))
-        petite = self.font()
-        petite.setPointSizeF(8)
-        normale = self.font()
-        normale.setPointSizeF(9)
+        p.fillRect(QRectF(0, 0, t.W, REGLE), QColor("#2b2e36"))
+        self._dessiner_apercu_charge(t)
+        self._dessiner_graduations(t)
+        self._dessiner_calcul(t)
+        for i, piste in enumerate(self._pistes):
+            self._dessiner_piste(t, i, piste)
+        self._dessiner_sons(t)
+        self._dessiner_medias(t)
+        self._dessiner_courbes_libres(t)
+        self._dessiner_transitions(t)
+        self._dessiner_analyse(t)
+        self._dessiner_fin_commande(t)
+        self._dessiner_entetes(t)
+        self._dessiner_aimant(t)
+        self._dessiner_tete(t)
+        p.end()
 
-        # l'extrait d'aperçu chargé
+    def _dessiner_apercu_charge(self, t):
+        """L'extrait d'aperçu chargé, en bleu pâle sur la règle."""
         if self._apercu:
             a, b = self._apercu
-            p.fillRect(QRectF(self._x(a), 0, self._x(b) - self._x(a), REGLE), QColor(90, 160, 255, 50))
+            t.p.fillRect(QRectF(self._x(a), 0, self._x(b) - self._x(a), REGLE), QColor(90, 160, 255, 50))
 
-        # graduations
-        ech, total = self._echelle(), self._duree_vue()
-        pas = next((s for s in (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300) if s * ech >= 60), 600)
-        p.setFont(petite)
-        for k in range(int(total / (pas / 5)) + 1):
-            t = round(k * pas / 5, 3)
-            x = self._x(t)
+    def _dessiner_graduations(self, t):
+        p = t.p
+        pas = next((s for s in (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300) if s * self._echelle() >= 60), 600)
+        p.setFont(t.petite)
+        for k in range(int(t.total / (pas / 5)) + 1):
+            temps = round(k * pas / 5, 3)
+            x = self._x(temps)
             if k % 5 == 0:
                 p.setPen(QColor("#8a8f9c"))
                 p.drawLine(QPointF(x, REGLE - 9), QPointF(x, REGLE))
-                etiquette = f"{int(t // 60)}:{t % 60:04.1f}" if pas < 1 else f"{int(t // 60)}:{int(round(t % 60)):02d}"
-                p.drawText(QPointF(x + 3, REGLE - 11), etiquette)
+                p.drawText(QPointF(x + 3, REGLE - 11), _etiquette_temps(temps, pas))
                 p.setPen(QColor(255, 255, 255, 14))
-                p.drawLine(QPointF(x, REGLE), QPointF(x, H))
+                p.drawLine(QPointF(x, REGLE), QPointF(x, t.H))
             else:
                 p.setPen(QColor("#5d6270"))
                 p.drawLine(QPointF(x, REGLE - 4), QPointF(x, REGLE))
 
-        # l'aperçu en cours de calcul : la bande se remplit, avec le pourcentage
-        if self._calcul:
-            a, b, fraction, libelle = self._calcul
-            xa, xb = self._x(a), self._x(b)
-            p.fillRect(QRectF(xa, 2, xb - xa, REGLE - 4), QColor(108, 176, 245, 55))
-            p.fillRect(QRectF(xa, 2, (xb - xa) * fraction, REGLE - 4), QColor("#6cb0f5"))
-            texte = f"{libelle} {fraction * 100:.0f} %"
-            p.setFont(petite)
-            largeur = QFontMetrics(petite).horizontalAdvance(texte) + 10
-            zone = QRectF(xa, 0, xb - xa, REGLE) if xb - xa >= largeur else QRectF(xb + 4, 0, largeur, REGLE)
-            p.setPen(QColor("#0d1b2a") if xb - xa >= largeur and fraction > 0.5 else QColor("#ffffff"))
-            p.drawText(zone, Qt.AlignCenter, texte)
+    def _dessiner_calcul(self, t):
+        """L'aperçu ou l'export en cours de calcul : la bande se remplit, avec le pourcentage."""
+        if not self._calcul:
+            return
+        p = t.p
+        a, b, fraction, libelle = self._calcul
+        xa, xb = self._x(a), self._x(b)
+        p.fillRect(QRectF(xa, 2, xb - xa, REGLE - 4), QColor(108, 176, 245, 55))
+        p.fillRect(QRectF(xa, 2, (xb - xa) * fraction, REGLE - 4), QColor("#6cb0f5"))
+        texte = f"{libelle} {fraction * 100:.0f} %"
+        p.setFont(t.petite)
+        largeur = QFontMetrics(t.petite).horizontalAdvance(texte) + 10
+        dedans = xb - xa >= largeur                 # le texte tient dans la bande
+        zone = QRectF(xa, 0, xb - xa, REGLE) if dedans else QRectF(xb + 4, 0, largeur, REGLE)
+        p.setPen(QColor("#0d1b2a") if dedans and fraction > 0.5 else QColor("#ffffff"))
+        p.drawText(zone, Qt.AlignCenter, texte)
 
-        # pistes
-        fm = QFontMetrics(petite)
-        for i, piste in enumerate(self._pistes):
-            y = self._y_piste(i)
-            coul = QColor(COULEURS[i % len(COULEURS)])
-            if i % 2:
-                p.fillRect(QRectF(0, y, W, H_PISTE), QColor(255, 255, 255, 7))
-            d, f = self._bornes(piste)
-            if d is not None:
-                fin = f if f is not None else total
-                r = QRectF(self._x(d), y + 5, max(2.0, self._x(fin) - self._x(d)), H_PISTE - 10)
-                vif = any(x and x.nom in self._surbrillance for x in (piste["debut"], piste["fin"], piste["duree"]))
-                temps = f"{d:.2f} → {f:.2f} s" if f is not None else f"dès {d:.2f} s"
-                self._bloc(p, r, coul, f is None, _mobile(piste["debut"]),
-                           f is not None and _mobile(piste["fin"] or piste["duree"]),
-                           self._textes_pistes.get(piste["nom"], temps), fm, vif)
-            for rv in piste["intervalles"]:
-                for k, (a, b) in enumerate(self._paires(rv)):
-                    r = QRectF(self._x(a), y + 5, max(2.0, self._x(b) - self._x(a)), H_PISTE - 10)
-                    self._bloc(p, r, coul, False, _liste_mobile(rv), _liste_mobile(rv), f"{k + 1}", fm,
-                               rv.nom in self._surbrillance)
-            for m in piste["marques"]:
-                if (v := self._val(m)) is not None:
-                    self._marque(p, self._x(v), y, coul, _mobile(m))
-            for rl in piste["listes"]:
-                for v in self._liste(rl):
-                    self._marque(p, self._x(v), y, coul, _liste_mobile(rl))
+    def _dessiner_piste(self, t, i, piste):
+        """Une piste : son bloc (début, fin, durée), ses intervalles et ses repères."""
+        p, y = t.p, self._y_piste(i)
+        coul = QColor(COULEURS[i % len(COULEURS)])
+        if i % 2:
+            p.fillRect(QRectF(0, y, t.W, H_PISTE), QColor(255, 255, 255, 7))
+        self._dessiner_bloc_piste(t, piste, y, coul)
+        self._dessiner_reperes_piste(t, piste, y, coul)
 
-        # sons : la forme d'onde, symétrique, seulement sur la partie visible
+    def _dessiner_bloc_piste(self, t, piste, y, coul):
+        """Le bloc de la piste, de son début à sa fin (ouvert jusqu'au bout du film s'il n'a pas de fin)."""
+        d, f = self._bornes(piste)
+        if d is None:
+            return
+        fin = f if f is not None else t.total
+        r = QRectF(self._x(d), y + 5, max(2.0, self._x(fin) - self._x(d)), H_PISTE - 10)
+        vif = any(x and x.nom in self._surbrillance for x in (piste["debut"], piste["fin"], piste["duree"]))
+        temps = f"{d:.2f} → {f:.2f} s" if f is not None else f"dès {d:.2f} s"
+        self._bloc(t.p, r, coul, f is None, _mobile(piste["debut"]),
+                   f is not None and _mobile(piste["fin"] or piste["duree"]),
+                   self._textes_pistes.get(piste["nom"], temps), t.fm, vif)
+
+    def _dessiner_reperes_piste(self, t, piste, y, coul):
+        """Les intervalles (un bloc numéroté par paire) et les repères de la piste."""
+        p = t.p
+        for rv in piste["intervalles"]:
+            for k, (a, b) in enumerate(self._paires(rv)):
+                r = QRectF(self._x(a), y + 5, max(2.0, self._x(b) - self._x(a)), H_PISTE - 10)
+                self._bloc(p, r, coul, False, _liste_mobile(rv), _liste_mobile(rv), f"{k + 1}", t.fm,
+                           rv.nom in self._surbrillance)
+        for m in piste["marques"]:
+            if (v := self._val(m)) is not None:
+                self._marque(p, self._x(v), y, coul, _mobile(m))
+        for rl in piste["listes"]:
+            for v in self._liste(rl):
+                self._marque(p, self._x(v), y, coul, _liste_mobile(rl))
+
+    def _dessiner_sons(self, t):
+        """Les formes d'onde, symétriques, seulement sur la partie visible."""
+        p = t.p
         visible = self.visibleRegion().boundingRect()
-        for j, (nom, decalage, pas, niveaux) in enumerate(self._sons):
+        for j, (_, decalage, pas, niveaux) in enumerate(self._sons):
             y = self._y_son(j)
             milieu, demi = y + H_SON / 2, H_SON / 2 - 4
-            p.fillRect(QRectF(0, y, W, H_SON), QColor(63, 193, 192, 12))
+            p.fillRect(QRectF(0, y, t.W, H_SON), QColor(63, 193, 192, 12))
             p.setPen(QPen(QColor(COULEUR_SON), 1))
             x0 = max(int(self._x(decalage)), visible.left(), ENTETE)
             x1 = min(int(self._x(decalage + len(niveaux) * pas)), visible.right())
@@ -691,10 +760,12 @@ class Timeline(QWidget):
                     h = max(0.5, max(niveaux[a:b]) * demi)
                     p.drawLine(QPointF(x + 0.5, milieu - h), QPointF(x + 0.5, milieu + h))
 
-        # images d'entrée : une barre, la vignette au début, la courbe d'intensité par-dessus
+    def _dessiner_medias(self, t):
+        """Les images d'entrée : une barre, la vignette au début, la courbe d'intensité par-dessus."""
+        p = t.p
         for j, m in enumerate(self._medias):
             y = self._y_media(j)
-            p.fillRect(QRectF(0, y, W, H_MEDIA), QColor(255, 255, 255, 6 if j % 2 else 0))
+            p.fillRect(QRectF(0, y, t.W, H_MEDIA), QColor(255, 255, 255, 6 if j % 2 else 0))
             r = QRectF(self._x(m["debut"]), y + 4, max(2.0, self._x(m["fin"]) - self._x(m["debut"])), H_MEDIA - 8)
             p.setPen(QPen(QColor("#5d6270"), 1))
             p.setBrush(QColor(90, 96, 112, 120))
@@ -708,133 +779,136 @@ class Timeline(QWidget):
             for k in self._courbes_medias.get(m["index"], []):
                 self._courbe(p, k, r)
 
-        # courbes sans image (volume…)
+    def _dessiner_courbes_libres(self, t):
+        """Les courbes sans image (volume…)."""
         for j, k in enumerate(self._courbes_libres):
             y = self._y_courbe(j)
-            self._courbe(p, k, QRectF(self._x(0), y + 3, self._x(k["points"][-1][0]) - self._x(0), H_COURBE - 6))
+            self._courbe(t.p, k, QRectF(self._x(0), y + 3, self._x(k["points"][-1][0]) - self._x(0), H_COURBE - 6))
 
-        # fondus : des rampes (ouverture qui monte, fermeture qui descend, fondu enchaîné en croix)
-        if self._transitions:
-            y0 = self._y_transitions()
-            haut, bas = y0 + 4, y0 + H_TRANSITION - 4
-            for tr in self._transitions:
-                xa, xb = self._x(tr["debut"]), self._x(tr["fin"])
-                couleur = QColor(COULEUR_SON if tr["son"] else "#c8ccd4")
-                couleur.setAlpha(150)
-                p.setPen(QPen(couleur.lighter(120), 1))
-                p.setBrush(couleur)
-                if tr["genre"] == "entree":
-                    p.drawPolygon(QPolygonF([QPointF(xa, bas), QPointF(xb, haut), QPointF(xb, bas)]))
-                elif tr["genre"] == "sortie":
-                    p.drawPolygon(QPolygonF([QPointF(xa, haut), QPointF(xb, bas), QPointF(xa, bas)]))
+    def _dessiner_transitions(self, t):
+        """Les fondus : des rampes (ouverture qui monte, fermeture qui descend, fondu enchaîné en croix)."""
+        if not self._transitions:
+            return
+        p = t.p
+        y0 = self._y_transitions()
+        haut, bas = y0 + 4, y0 + H_TRANSITION - 4
+        for tr in self._transitions:
+            xa, xb = self._x(tr["debut"]), self._x(tr["fin"])
+            couleur = QColor(COULEUR_SON if tr["son"] else "#c8ccd4")
+            couleur.setAlpha(150)
+            p.setPen(QPen(couleur.lighter(120), 1))
+            p.setBrush(couleur)
+            if tr["genre"] == "entree":
+                p.drawPolygon(QPolygonF([QPointF(xa, bas), QPointF(xb, haut), QPointF(xb, bas)]))
+            elif tr["genre"] == "sortie":
+                p.drawPolygon(QPolygonF([QPointF(xa, haut), QPointF(xb, bas), QPointF(xa, bas)]))
+            else:
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(couleur.lighter(130), 2))
+                p.drawLine(QPointF(xa, haut), QPointF(xb, bas))
+                p.drawLine(QPointF(xa, bas), QPointF(xb, haut))
+
+    def _dessiner_analyse(self, t):
+        """L'analyse de la commande ffmpeg : une rangée par chaîne, un trait ou une barre par repère."""
+        if not self._analyse:
+            return
+        p = t.p
+        ya = self._y_analyse()
+        p.setPen(QColor(255, 255, 255, 30))
+        p.drawLine(QPointF(0, ya - ESPACE / 2), QPointF(t.W, ya - ESPACE / 2))
+        for j, (_, ivs) in enumerate(self._analyse):
+            y = ya + j * H_ANALYSE
+            for iv in ivs:
+                x0 = self._x(iv.debut)
+                if iv.fin > iv.debut:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(140, 148, 165, 110))
+                    p.drawRoundedRect(QRectF(x0, y + 3, max(1.5, self._x(iv.fin) - x0), H_ANALYSE - 6), 2, 2)
                 else:
-                    p.setBrush(Qt.NoBrush)
-                    p.setPen(QPen(couleur.lighter(130), 2))
-                    p.drawLine(QPointF(xa, haut), QPointF(xb, bas))
-                    p.drawLine(QPointF(xa, bas), QPointF(xb, haut))
+                    p.setPen(QPen(QColor(170, 176, 190, 170), 1))
+                    p.drawLine(QPointF(x0, y + 2), QPointF(x0, y + H_ANALYSE - 2))
 
-        # analyse de la commande ffmpeg
-        if self._analyse:
-            ya = self._y_analyse()
-            p.setPen(QColor(255, 255, 255, 30))
-            p.drawLine(QPointF(0, ya - ESPACE / 2), QPointF(W, ya - ESPACE / 2))
-            for j, (ligne, ivs) in enumerate(self._analyse):
-                y = ya + j * H_ANALYSE
-                for iv in ivs:
-                    x0 = self._x(iv.debut)
-                    if iv.fin > iv.debut:
-                        p.setPen(Qt.NoPen)
-                        p.setBrush(QColor(140, 148, 165, 110))
-                        p.drawRoundedRect(QRectF(x0, y + 3, max(1.5, self._x(iv.fin) - x0), H_ANALYSE - 6), 2, 2)
-                    else:
-                        p.setPen(QPen(QColor(170, 176, 190, 170), 1))
-                        p.drawLine(QPointF(x0, y + 2), QPointF(x0, y + H_ANALYSE - 2))
-
-        # fin de la commande (-t)
+    def _dessiner_fin_commande(self, t):
+        """La fin de la commande ffmpeg (-t), en pointillé."""
         if self._duree_cmd:
             x = self._x(self._duree_cmd)
-            p.setPen(QPen(QColor("#9aa0ad"), 1, Qt.DashLine))
-            p.drawLine(QPointF(x, REGLE), QPointF(x, H))
+            t.p.setPen(QPen(QColor("#9aa0ad"), 1, Qt.DashLine))
+            t.p.drawLine(QPointF(x, REGLE), QPointF(x, t.H))
 
-        # en-têtes (fixes quand on fait défiler)
-        p.fillRect(QRectF(g, 0, ENTETE, H), QColor("#25272e"))
+    # en-têtes : fixes au bord gauche de la partie visible quand on fait défiler
+    def _dessiner_entetes(self, t):
+        p, g = t.p, t.g
+        p.fillRect(QRectF(g, 0, ENTETE, t.H), QColor("#25272e"))
         p.fillRect(QRectF(g, 0, ENTETE, REGLE), QColor("#2b2e36"))
-        p.setFont(normale)
-        fmn = QFontMetrics(normale)
+        p.setFont(t.normale)
         for i, piste in enumerate(self._pistes):
             y = self._y_piste(i)
-            coul = QColor(COULEURS[i % len(COULEURS)])
             p.setPen(Qt.NoPen)
-            p.setBrush(coul)
+            p.setBrush(QColor(COULEURS[i % len(COULEURS)]))
             p.drawRoundedRect(QRectF(g + 10, y + H_PISTE / 2 - 5, 10, 10), 2, 2)
             p.setPen(QColor("#d7dae0"))
             p.drawText(QRectF(g + 26, y, ENTETE - 30, H_PISTE), Qt.AlignVCenter | Qt.AlignLeft,
-                       fmn.elidedText(piste["nom"].replace("_", " "), Qt.ElideRight, ENTETE - 32))
+                       t.fmn.elidedText(piste["nom"].replace("_", " "), Qt.ElideRight, ENTETE - 32))
         for j, (nom, *_) in enumerate(self._sons):
-            y = self._y_son(j)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(COULEUR_SON))
-            p.drawRoundedRect(QRectF(g + 10, y + H_SON / 2 - 5, 10, 10), 5, 5)
-            p.setPen(QColor("#d7dae0"))
-            p.setFont(normale)
-            p.drawText(QRectF(g + 26, y, ENTETE - 30, H_SON / 2), Qt.AlignBottom | Qt.AlignLeft, "Son")
-            p.setFont(petite)
-            p.setPen(QColor("#8a8f9c"))
-            p.drawText(QRectF(g + 26, y + H_SON / 2, ENTETE - 30, H_SON / 2), Qt.AlignTop | Qt.AlignLeft,
-                       fm.elidedText(nom, Qt.ElideMiddle, ENTETE - 32))
-        def entete(y, hauteur, titre, sous_titre, couleur, rond=False):
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(couleur))
-            p.drawRoundedRect(QRectF(g + 10, y + hauteur / 2 - 5, 10, 10), 5 if rond else 2, 5 if rond else 2)
-            p.setFont(normale)
-            p.setPen(QColor("#d7dae0"))
-            if sous_titre:
-                p.drawText(QRectF(g + 26, y, ENTETE - 30, hauteur / 2), Qt.AlignBottom | Qt.AlignLeft,
-                           fmn.elidedText(titre, Qt.ElideRight, ENTETE - 32))
-                p.setFont(petite)
-                p.setPen(QColor("#8a8f9c"))
-                p.drawText(QRectF(g + 26, y + hauteur / 2, ENTETE - 30, hauteur / 2), Qt.AlignTop | Qt.AlignLeft,
-                           fm.elidedText(sous_titre, Qt.ElideMiddle, ENTETE - 32))
-            else:
-                p.drawText(QRectF(g + 26, y, ENTETE - 30, hauteur), Qt.AlignVCenter | Qt.AlignLeft,
-                           fmn.elidedText(titre, Qt.ElideRight, ENTETE - 32))
-
+            self._entete(t, self._y_son(j), H_SON, "Son", nom, COULEUR_SON, rond=True)
         for j, m in enumerate(self._medias):
-            titre = "Fond" if m["genre"] == "image" else "Images" if m["genre"].startswith("séquence") else \
-                "Vidéo" if m["genre"] == "vidéo" else "Calculé"
-            entete(self._y_media(j), H_MEDIA, titre, m["nom"], "#8a8f9c")
+            self._entete(t, self._y_media(j), H_MEDIA, _titre_media(m["genre"]), m["nom"], "#8a8f9c")
         for j, k in enumerate(self._courbes_libres):
-            entete(self._y_courbe(j), H_COURBE, k["nom"], k["ligne"], COULEUR_COURBE, True)
+            self._entete(t, self._y_courbe(j), H_COURBE, k["nom"], k["ligne"], COULEUR_COURBE, rond=True)
         if self._transitions:
-            entete(self._y_transitions(), H_TRANSITION, "Transitions", "", "#c8ccd4")
-        if self._analyse:
-            ya = self._y_analyse()
-            p.setFont(petite)
-            p.setPen(QColor("#6b7080"))
-            p.drawText(QRectF(g + 10, ya - ESPACE, ENTETE - 14, ESPACE), Qt.AlignVCenter,
-                       fm.elidedText("Commande ffmpeg", Qt.ElideRight, ENTETE - 14))
-            for j, (ligne, _) in enumerate(self._analyse):
-                p.drawText(QRectF(g + 10, ya + j * H_ANALYSE, ENTETE - 14, H_ANALYSE), Qt.AlignVCenter | Qt.AlignLeft,
-                           fm.elidedText(ligne, Qt.ElideRight, ENTETE - 14))
+            self._entete(t, self._y_transitions(), H_TRANSITION, "Transitions", "", "#c8ccd4")
+        self._entetes_analyse(t)
         if not self._pistes and not self._analyse:
             p.setPen(QColor("#6b7080"))
-            p.drawText(QRectF(ENTETE, REGLE, W - ENTETE, H - REGLE), Qt.AlignCenter,
+            p.drawText(QRectF(ENTETE, REGLE, t.W - ENTETE, t.H - REGLE), Qt.AlignCenter,
                        "Aucune piste : ajoutez des étiquettes @Piste.debut / .fin aux réglages du script.")
 
-        # le point où l'aimant colle le bord glissé
+    def _entete(self, t, y, hauteur, titre, sous_titre, couleur, rond=False):
+        """L'en-tête d'une rangée : une pastille, le titre et, en petit dessous, le sous-titre."""
+        p, g = t.p, t.g
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(couleur))
+        arrondi = 5 if rond else 2
+        p.drawRoundedRect(QRectF(g + 10, y + hauteur / 2 - 5, 10, 10), arrondi, arrondi)
+        p.setFont(t.normale)
+        p.setPen(QColor("#d7dae0"))
+        titre = t.fmn.elidedText(titre, Qt.ElideRight, ENTETE - 32)
+        if not sous_titre:
+            p.drawText(QRectF(g + 26, y, ENTETE - 30, hauteur), Qt.AlignVCenter | Qt.AlignLeft, titre)
+            return
+        p.drawText(QRectF(g + 26, y, ENTETE - 30, hauteur / 2), Qt.AlignBottom | Qt.AlignLeft, titre)
+        p.setFont(t.petite)
+        p.setPen(QColor("#8a8f9c"))
+        p.drawText(QRectF(g + 26, y + hauteur / 2, ENTETE - 30, hauteur / 2), Qt.AlignTop | Qt.AlignLeft,
+                   t.fm.elidedText(sous_titre, Qt.ElideMiddle, ENTETE - 32))
+
+    def _entetes_analyse(self, t):
+        if not self._analyse:
+            return
+        p, g = t.p, t.g
+        ya = self._y_analyse()
+        p.setFont(t.petite)
+        p.setPen(QColor("#6b7080"))
+        p.drawText(QRectF(g + 10, ya - ESPACE, ENTETE - 14, ESPACE), Qt.AlignVCenter,
+                   t.fm.elidedText("Commande ffmpeg", Qt.ElideRight, ENTETE - 14))
+        for j, (ligne, _) in enumerate(self._analyse):
+            p.drawText(QRectF(g + 10, ya + j * H_ANALYSE, ENTETE - 14, H_ANALYSE), Qt.AlignVCenter | Qt.AlignLeft,
+                       t.fm.elidedText(ligne, Qt.ElideRight, ENTETE - 14))
+
+    def _dessiner_aimant(self, t):
+        """Le point où l'aimant colle le bord glissé : une ligne jaune."""
         if self._prise and self._prise.get("aimant"):
             x = self._x(self._prise["aimant"][0])
-            p.setPen(QPen(QColor("#ffd75e"), 1.5, Qt.DashLine))
-            p.drawLine(QPointF(x, REGLE), QPointF(x, H))
+            t.p.setPen(QPen(QColor("#ffd75e"), 1.5, Qt.DashLine))
+            t.p.drawLine(QPointF(x, REGLE), QPointF(x, t.H))
 
-        # tête de lecture
-        x = self._x(self._tete)
+    def _dessiner_tete(self, t):
+        p, x = t.p, self._x(self._tete)
         p.setPen(QPen(QColor("#ff5c5c"), 1.5))
-        p.drawLine(QPointF(x, 0), QPointF(x, H))
+        p.drawLine(QPointF(x, 0), QPointF(x, t.H))
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#ff5c5c"))
         p.drawPolygon(QPolygonF([QPointF(x - 6, 0), QPointF(x + 6, 0), QPointF(x, 9)]))
-        p.end()
 
     def _bloc(self, p, r, coul, ouvert, bord_gauche, bord_droit, texte, fm, vif=False):
         fond = QColor(coul)
