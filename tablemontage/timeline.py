@@ -49,6 +49,34 @@ def _titre_media(genre):
     return "Images" if genre.startswith("séquence") else TITRES_MEDIAS.get(genre, "Calculé")
 
 
+# ───── les pistes, tirées des étiquettes de temps des réglages (@Piste.debut, .fin, .duree, .marque…)
+LISTES_PAR_ROLE = {"marque": "marques", "intervalles": "intervalles", "marques": "listes"}   # rôles à plusieurs réglages
+
+
+def _pistes_du_bloc(bloc):
+    """[piste] dans l'ordre de leur première étiquette ; une piste : {"nom", "debut", "fin", "duree" (un réglage ou
+    None), "marques", "intervalles", "listes" (des listes de réglages)}. Les rôles d'apparence (texte, police,
+    couleur…) ne font pas de piste."""
+    pistes = {}
+    for r in bloc.tous:
+        for nom, role in r.etiquettes:
+            if role in ROLES_TEMPS:
+                _ranger(pistes.setdefault(nom, _piste_vide(nom)), role, r)
+    return list(pistes.values())
+
+
+def _piste_vide(nom):
+    return {"nom": nom, "debut": None, "fin": None, "duree": None, "marques": [], "intervalles": [], "listes": []}
+
+
+def _ranger(piste, role, reglage):
+    """Range le réglage dans la piste selon son rôle : ajouté à une liste (repères, intervalles) ou à sa place."""
+    if role in LISTES_PAR_ROLE:
+        piste[LISTES_PAR_ROLE[role]].append(reglage)
+    else:
+        piste[role] = reglage
+
+
 GENRES_INTERVALLE = ("iv_debut", "iv_fin", "iv_corps")           # le début, la fin ou le corps d'un intervalle
 GENRES_LISTE = ("lmarque",) + GENRES_INTERVALLE                  # un élément d'une liste (repère, intervalle)
 GENRES_REGLAGE = ("marque",) + GENRES_LISTE                      # un réglage visé directement
@@ -217,22 +245,7 @@ class Timeline(QWidget):
     def set_bloc(self, bloc):
         if self._prise:
             return
-        pistes = {}
-        for r in bloc.tous:
-            for nom, role in r.etiquettes:
-                if role not in ROLES_TEMPS:     # texte, police, couleur… : l'apparence, pas le temps
-                    continue
-                p = pistes.setdefault(nom, {"nom": nom, "debut": None, "fin": None, "duree": None,
-                                            "marques": [], "intervalles": [], "listes": []})
-                if role == "marque":
-                    p["marques"].append(r)
-                elif role == "intervalles":
-                    p["intervalles"].append(r)
-                elif role == "marques":
-                    p["listes"].append(r)
-                else:
-                    p[role] = r
-        self._pistes = list(pistes.values())
+        self._pistes = _pistes_du_bloc(bloc)
         self._par_nom = {r.nom: r for r in bloc.tous}
         # le texte d'une piste (@Piste.texte), écrit dans son bloc
         self._textes_pistes = {nom: str(r.valeur) for r in bloc.tous if r.connu
