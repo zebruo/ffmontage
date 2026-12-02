@@ -14,3 +14,6 @@ tests/sorties/
 # données d'une version portable (préférences, aperçus)
 donnees/
 portable.txt
+
+# liaison SonarQube de l'éditeur (propre à chaque poste)
+.vscode/settings.json
