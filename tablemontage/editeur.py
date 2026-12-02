@@ -59,32 +59,49 @@ class ColorationPython(QSyntaxHighlighter):
 
     def highlightBlock(self, texte):
         for regex, fmt in self.regles:
-            it = regex.globalMatch(texte)
-            while it.hasNext():
-                m = it.next()
-                self.setFormat(m.capturedStart(), m.capturedLength(), fmt)
-        # chaînes, puis commentaires (un # dans une chaîne n'est pas un commentaire)
+            self._colorer(regex, texte, fmt)
+        # les chaînes, puis le commentaire (un # dans une chaîne n'en commence pas un)
+        chaines = self._colorer_chaines(texte)
+        diese = next((i for i, c in enumerate(texte) if c == "#" and not any(a <= i < b for a, b in chaines)), -1)
+        if diese >= 0:
+            self._colorer_commentaire(texte, diese)
+        self._triples(texte)
+
+    def _colorer(self, regex, texte, fmt):
+        it = regex.globalMatch(texte)
+        while it.hasNext():
+            m = it.next()
+            self.setFormat(m.capturedStart(), m.capturedLength(), fmt)
+
+    def _colorer_chaines(self, texte):
+        """Colore les chaînes de la ligne ; renvoie leurs positions [(début, fin)]."""
         chaines = []
         it = self.chaine.globalMatch(texte)
         while it.hasNext():
             m = it.next()
             chaines.append((m.capturedStart(), m.capturedEnd()))
             self.setFormat(m.capturedStart(), m.capturedLength(), self.f_texte)
-        diese = next((i for i, c in enumerate(texte) if c == "#" and not any(a <= i < b for a, b in chaines)), -1)
-        if diese >= 0:
-            commentaire = texte[diese:]
-            fmt = self.f_bloc if reglages.DEBUT_BLOC.match(commentaire) or reglages.FIN_BLOC.match(commentaire) \
-                or reglages.SECTION.match(commentaire) else self.f_commentaire
-            self.setFormat(diese, len(texte) - diese, fmt)
-            for m in reglages.BORNES.finditer(commentaire):
-                self.setFormat(diese + m.start(), m.end() - m.start(), self.f_bornes)
-            for m in re.finditer(r"@[\w.=,çÇ]+", commentaire):
-                piste = m.group(0)[1:].split(".")[0]
-                f = QTextCharFormat(self.f_etiquette)
-                if piste in self.couleurs_pistes:
-                    f.setForeground(self.couleurs_pistes[piste])
-                self.setFormat(diese + m.start(), m.end() - m.start(), f)
-        self._triples(texte)
+        return chaines
+
+    def _colorer_commentaire(self, texte, diese):
+        """Le commentaire qui commence en diese : les lignes repères du bloc de réglages en bleu gras, le reste en
+        vert italique ; par-dessus, les bornes [min..max] et les étiquettes @Piste.role."""
+        commentaire = texte[diese:]
+        repere = reglages.DEBUT_BLOC.match(commentaire) or reglages.FIN_BLOC.match(commentaire) \
+            or reglages.SECTION.match(commentaire)
+        self.setFormat(diese, len(texte) - diese, self.f_bloc if repere else self.f_commentaire)
+        for m in reglages.BORNES.finditer(commentaire):
+            self.setFormat(diese + m.start(), m.end() - m.start(), self.f_bornes)
+        for m in re.finditer(r"@[\w.=,çÇ]+", commentaire):
+            self._colorer_etiquette(diese + m.start(), m.end() - m.start(), m.group(0))
+
+    def _colorer_etiquette(self, debut, longueur, etiquette):
+        """Une étiquette @Piste.role : dorée, ou de la couleur de sa piste si elle en a une."""
+        f = QTextCharFormat(self.f_etiquette)
+        piste = etiquette[1:].split(".")[0]
+        if piste in self.couleurs_pistes:
+            f.setForeground(self.couleurs_pistes[piste])
+        self.setFormat(debut, longueur, f)
 
     def _triples(self, texte):
         """Chaînes sur plusieurs lignes (docstrings) : état 1 dans « \"\"\" », 2 dans « ''' »."""
