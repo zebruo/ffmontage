@@ -17,20 +17,17 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QH
 from . import VERSION, chemins, ffmpeg_analyse, fichier_texte, projet, reglages, son
 from .dialogue_projet import DialogueProjet
 from .editeur import EditeurScript
+from .fenetre_apercu import MODES_APERCU, ApercuMixin
+from .fenetre_export import ExportMixin
 from .fichiers import EXT_TEXTE, EditeurFichier, OngletFichiers
 from .icones import icone
 from .panneau import PanneauReglages
-from .taches import Tache, temps_progression
+from .taches import Tache
 from .timeline import Timeline
 from .transport import Transport
 from .vue_apercu import VueApercu
 
-MODES_APERCU = [("Aperçu : film entier", None)] + [(f"Aperçu : {s} s depuis la tête", float(s))
-                                                   for s in (10, 20, 30, 40, 50, 60)]
-
-
 APERCU_PERIME = "aperçu périmé"         # l'aperçu chargé ne correspond plus au script
-SOURCE_EXPORT = "export :"              # début des lignes du journal qui viennent de l'export
 ROLES_TEXTE = ("texte", "police", "taille", "couleur", "position")      # l'apparence d'un texte du film
 
 
@@ -119,7 +116,7 @@ def _arbre_variables(arbre, valeurs):
         item.setToolTip(1, texte[:2000])
 
 
-class Fenetre(QMainWindow):
+class Fenetre(ApercuMixin, ExportMixin, QMainWindow):
     def __init__(self, chemin=None):
         super().__init__()
         self.resize(1500, 920)
@@ -1009,283 +1006,10 @@ class Fenetre(QMainWindow):
             self.arbre.topLevelItem(self.arbre.topLevelItemCount() - 1).setExpanded(False)
         self.texte_commande.setPlainText("\n\n".join(ffmpeg_analyse.formater_commande(c) for c in self.commandes))
 
-    # ───── aperçu
-    def lancer_apercu(self):
-        if not self.chemin:
-            return
-        self._quitter_champ()
-        if self._apercu:
-            self._apercu.arreter()
-        if self.bloc and any(r.apercu for r in self.bloc.reglages):
-            self._etat("Lecture du script avec les valeurs d'aperçu…")
-            self._lancer_capture(apercu=True, ensuite=self._calculer_apercu)
-        elif self.commandes:
-            self._calculer_apercu(self.commandes)
-        else:
-            self._journal("Pas encore de commande ffmpeg : le script est en cours de lecture.", True)
-
-    def _calculer_apercu(self, commandes):
-        c = commandes[-1]
-        if not c.sortie:
-            self._journal("La dernière commande ffmpeg n'a pas de fichier de sortie reconnaissable.", True)
-            return
-        ffmpeg = chemins.trouver_ffmpeg()
-        etapes = self._etapes_preparatoires(commandes[:-1], ffmpeg)
-        _, extrait = MODES_APERCU[self.mode_apercu.currentIndex()]
-        debut, duree = self._extrait_apercu(c, extrait)
-        sortie = self._fichier_apercu(c)
-        args, note = ffmpeg_analyse.commande_apercu(c.args, sortie, ffmpeg, debut if extrait else 0.0,
-                                                    duree if extrait else None, c)
-        etapes.append((args, c.cwd, (sortie, debut, duree)))
-        self._journal(f"Aperçu de {debut:.1f} à {debut + (duree or 0):.1f} s" + (f" — {note}" if note else "") + "…",
-                      source="aperçu :")
-        self._enchainer_apercu(etapes, time.time())
-
-    def _etapes_preparatoires(self, preparatoires, ffmpeg):
-        """Les commandes qui précèdent la dernière et dont le fichier de sortie manque : à rejouer d'abord (sauf celles
-        qui lisent l'entrée standard, qu'on ne peut pas rejouer)."""
-        etapes = []
-        for p in preparatoires:
-            if not p.sortie or os.path.exists(os.path.join(p.cwd, p.sortie)):
-                continue
-            if "-" in [p.args[i + 1] for i, a in enumerate(p.args[:-1]) if a == "-i"]:
-                self._journal(f"Commande préparatoire non rejouable (données sur l'entrée standard) : {p.sortie}", True)
-                continue
-            etapes.append(([ffmpeg, *p.args[1:]], p.cwd, None))
-        return etapes
-
-    def _extrait_apercu(self, c, extrait):
-        """(début, durée) de l'aperçu : le film entier, ou « extrait » secondes depuis la tête (début ramené dans le
-        film : une seconde avant sa fin au plus tard)."""
-        debut = self.timeline.tete() if extrait else 0.0
-        total = c.duree or self.timeline.duree()
-        if extrait and total:
-            debut = max(0.0, min(debut, total - 1))
-        duree = min(extrait, total - debut) if extrait and total else (extrait or total)
-        return debut, duree
-
-    def _fichier_apercu(self, c):
-        """Le fichier du prochain aperçu (numéroté) ; les anciens sont supprimés, sauf celui qui est chargé."""
-        self._numero_apercu += 1
-        dossier = chemins.dossier_donnees() / "apercus"
-        dossier.mkdir(exist_ok=True)
-        for ancien in dossier.glob("apercu_*"):
-            if str(ancien) != self._apercu_fichier:
-                try:
-                    ancien.unlink()
-                except OSError:
-                    pass
-        return str(dossier / f"apercu_{self._numero_apercu}{os.path.splitext(c.sortie)[1] or '.mp4'}")
-
-    def _enchainer_apercu(self, etapes, depart):
-        args, cwd, final = etapes[0]
-        tache = Tache(args, cwd=cwd, env=chemins.environnement(), parent=self)
-        duree = final[2] if final else None
-        tache.ligne.connect(lambda texte, err: self._ligne_apercu(final, duree, texte, err))
-        tache.fini.connect(lambda code: self._fin_apercu(tache, etapes, depart, code))
-        self._apercu = tache
-        self._progresser(0, duree)
-        if final and duree:
-            self.timeline.set_calcul(final[1], final[1] + duree, 0.0)
-        self._etat("Calcul de l'aperçu…")
-        tache.lancer()
-        self._occupe()
-
-    def _ligne_apercu(self, final, duree, texte, err):
-        """Une ligne de ffmpeg pendant l'aperçu : un message, ou la progression (secondes déjà calculées)."""
-        t = None if err else temps_progression(texte)
-        if t is None:
-            self._journal(texte, err, "ffmpeg :")
-        elif final and t >= 0:              # les autres lignes de -progress (t = -1) ne changent rien
-            self._progresser(t, duree)
-            if duree:
-                self.timeline.set_calcul(final[1], final[1] + duree, t / duree)
-
-    def _fin_apercu(self, tache, etapes, depart, code):
-        """Une étape de l'aperçu est finie : la suivante, l'échec, ou l'aperçu à charger."""
-        if tache is self._apercu:
-            self.timeline.set_calcul(None, None, None)
-        if tache.arretee or tache is not self._apercu:
-            self._occupe()
-            return
-        if code != 0:
-            self._journal(f"ffmpeg a échoué (code {code}).", True, "aperçu :")
-            self._apercu = None
-            self._occupe()
-            self._etat("Aperçu en échec : voir le journal")
-            self.onglets.setCurrentWidget(self.journal)
-            return
-        if len(etapes) > 1:
-            self._enchainer_apercu(etapes[1:], depart)
-            return
-        self._apercu = None
-        self._occupe()
-        self._charger_apercu(*etapes[0][2])
-        self._etat(f"Aperçu calculé en {time.time() - depart:.1f} s")
-
-    def _charger_apercu(self, fichier, debut, duree):
-        self._position_a_restaurer = max(0.0, self.timeline.tete() - debut)
-        self._apercu_debut = debut
-        self._apercu_fichier = fichier
-        self.lecteur.setSource(QUrl.fromLocalFile(fichier))
-        self.vue.set_apercu_present(True)
-        self.timeline.set_apercu(debut, debut + (duree or 0))
-        self.l_apercu.setText(f"aperçu {debut:.1f} → {debut + (duree or 0):.1f} s")
-
-    def _statut_media(self, statut):
-        if statut == QMediaPlayer.LoadedMedia and self._position_a_restaurer is not None:
-            self.lecteur.setPosition(int(self._position_a_restaurer * 1000))
-            self._position_a_restaurer = None
-            self.lecteur.play()
-            self.lecteur.pause()
-
-    # ───── lecture
-    def _basculer_lecture(self):
-        if self.lecteur.source().isEmpty():
-            return
-        if self.lecteur.playbackState() == QMediaPlayer.PlayingState:
-            self.lecteur.pause()
-        else:
-            self._depart_lecture = self.timeline.tete()
-            self.lecteur.play()
-
-    def _sortie_son_changee(self):
-        defaut = QMediaDevices.defaultAudioOutput()
-        if defaut.id() != self.sortie_audio.device().id():
-            self.sortie_audio.setDevice(defaut)
-            self._journal(f"Sortie son : {defaut.description()}")
-
-    def _stop(self):
-        """Arrête la lecture et revient où elle avait commencé."""
-        self.lecteur.pause()
-        self._aller_a(self._depart_lecture)
-
-    def _etat_lecture(self, etat):
-        self.transport.set_lecture(etat == QMediaPlayer.PlayingState)
-
-    def _position(self, ms):
-        t = self._apercu_debut + ms / 1000
-        self.timeline.set_tete(t)
-        self.transport.set_temps(t)
-        self._suivre_tete()
-
     def keyPressEvent(self, e):
         """Les flèches quand la vidéo a le clavier (les champs de saisie gardent les leurs)."""
         if not self.timeline.touche_tete(e):
             super().keyPressEvent(e)
-
-    def _aller_a(self, t):
-        t = max(0.0, min(t, self.timeline.duree()))
-        self.timeline.set_tete(t)
-        self.transport.set_temps(t)
-        self._suivre_tete()
-        if self.lecteur.source().isEmpty():
-            return
-        local = t - self._apercu_debut
-        if 0 <= local <= self.lecteur.duration() / 1000:
-            self.lecteur.setPosition(int(local * 1000))
-        elif self.lecteur.playbackState() == QMediaPlayer.PlayingState:
-            self.lecteur.pause()
-
-    # ───── export : le script lancé pour de vrai
-    def lancer_export(self):
-        if not self.chemin or (self._export and self._export.en_cours()):
-            return
-        self._quitter_champ()
-        self._vider_attente()
-        if self._modifie() and not self._confirmer_export():
-            return
-        choix = self._choisir_export()
-        if choix is None:
-            return
-        sortie, format_, options = choix
-        total = self.commandes[-1].duree if self.commandes and self.commandes[-1].duree else self.timeline.duree()
-        tache = Tache(chemins.commande_lanceur("execute", self.chemin, *options, *self._option_source()),
-                      cwd=os.path.dirname(self.chemin), env=chemins.environnement(), parent=self)
-        depart = time.time()
-        tache.ligne.connect(lambda texte, err: self._ligne_export(total, texte, err))
-        tache.fini.connect(lambda code: self._fin_export(tache, depart, sortie, code))
-        self._export = tache
-        self._journal(f"Export vers {sortie} ({ffmpeg_analyse.FORMATS[format_][0]}) : lancement du script…",
-                      source=SOURCE_EXPORT)
-        self._etat("Export en cours…")
-        self.onglets.setCurrentWidget(self.journal)
-        tache.lancer()
-        self._progresser(0, total)
-        self.timeline.set_calcul(0.0, total, 0.0, "Export")
-        self._occupe()
-
-    def _confirmer_export(self):
-        """Le script a des modifications non enregistrées : les enregistrer avant d'exporter, exporter sans les
-        enregistrer, ou annuler. Renvoie False pour annuler (ou si l'enregistrement échoue)."""
-        boite = QMessageBox(QMessageBox.Question, "Modifications non enregistrées",
-                            "Le script a des modifications non enregistrées. Les enregistrer avant d'exporter ?",
-                            parent=self)
-        oui = boite.addButton("Enregistrer et exporter", QMessageBox.AcceptRole)
-        sans = boite.addButton("Exporter sans enregistrer", QMessageBox.DestructiveRole)
-        boite.addButton("Annuler", QMessageBox.RejectRole)
-        boite.setDefaultButton(oui)
-        boite.exec()
-        clic = boite.clickedButton()
-        if clic is oui:
-            return self.enregistrer()
-        return clic is sans
-
-    def _ligne_export(self, total, texte, err):
-        """Une ligne du script pendant l'export : un message, ou la progression de ffmpeg."""
-        t = None if err else temps_progression(texte)
-        if t is None:
-            self._journal(texte, err, SOURCE_EXPORT)
-        elif t >= 0:
-            self._progresser(t, total)
-            self.timeline.set_calcul(0.0, total, t / total if total else 0, "Export")
-            self._etat(f"Export en cours : {min(100, t / total * 100):.0f} %" if total else "Export en cours…")
-
-    def _fin_export(self, tache, depart, sortie, code):
-        """L'export est fini : arrêté, réussi (message avec le film) ou en échec."""
-        self._export = None
-        self._occupe()
-        self.timeline.set_calcul(None, None, None)
-        if tache.arretee:
-            self._journal("Export arrêté.", True)
-            self._etat("Export arrêté")
-        elif code == 0:
-            self._journal(f"Export terminé en {time.time() - depart:.0f} s : {sortie}", source=SOURCE_EXPORT)
-            self._etat("Export terminé")
-            self._message(f"✓  Film exporté en {time.time() - depart:.0f} s\n{os.path.basename(sortie)}\n"
-                          f"{os.path.dirname(sortie)}")
-        else:
-            self._journal(f"L'export a échoué (code {code}).", True, SOURCE_EXPORT)
-            self._etat("Export en échec : voir le journal")
-            self.onglets.setCurrentWidget(self.journal)
-
-    def _choisir_export(self):
-        """Emplacement, nom et format du film. Renvoie (fichier, format, options du lanceur) ou None (annulé)."""
-        prevue = None
-        if self.commandes and self.commandes[-1].sortie:
-            c = self.commandes[-1]
-            prevue = os.path.normpath(os.path.join(c.cwd, c.sortie))
-        dossier = self.preferences.value("dossier_export", "") or (os.path.dirname(prevue) if prevue
-                                                                   else os.path.dirname(self.chemin))
-        nom = os.path.splitext(os.path.basename(prevue))[0] if prevue else \
-            os.path.splitext(os.path.basename(self.chemin))[0]
-        filtres = {f"{libelle} (*{ext})": cle for cle, (libelle, ext, _) in ffmpeg_analyse.FORMATS.items()}
-        dernier = self.preferences.value("format_export", "script")
-        filtre_initial = next((f for f, cle in filtres.items() if cle == dernier), next(iter(filtres)))
-        ext = ffmpeg_analyse.FORMATS[filtres[filtre_initial]][1]
-        chemin, filtre = QFileDialog.getSaveFileName(self, "Exporter le film", os.path.join(dossier, nom + ext),
-                                                     ";;".join(filtres), filtre_initial)
-        if not chemin:
-            return None
-        format_ = filtres.get(filtre, "script")
-        ext = ffmpeg_analyse.FORMATS[format_][1]
-        chemin = os.path.normpath(chemin if chemin.lower().endswith(ext) else os.path.splitext(chemin)[0] + ext)
-        self.preferences.setValue("dossier_export", os.path.dirname(chemin))
-        self.preferences.setValue("format_export", format_)
-        if prevue is None:
-            self._journal("La sortie du script n'est pas connue : le film sera écrit là où le script le prévoit.", True)
-            return chemin, format_, []
-        return chemin, format_, ["--remplace", prevue, "--sortie", chemin, "--format", format_]
 
     def arreter(self):
         for tache in (self._apercu, self._export):

@@ -633,6 +633,10 @@ def capturer(ancien, sortie, films):
         module = charger(ancien)
     from tablemontage.taches import Tache
     module.Tache = TacheEspion.creer(Tache)
+    for nom in ("fenetre_apercu", "fenetre_export"):     # les parties de la fenêtre qui lancent des tâches
+        if ancien == "-":
+            __import__("tablemontage." + nom)
+            sys.modules["tablemontage." + nom].Tache = module.Tache
     patcher_qt(module)
     ecrire_projets()
     REC.pas.clear()
