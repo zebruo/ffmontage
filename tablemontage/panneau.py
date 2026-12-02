@@ -32,8 +32,113 @@ def _fmt(v):
 
 
 def _titre_court(titre):
-    """« Titre (couleur …) » → « Titre » ; « Musique : le fichier… » → « Musique »."""
-    return re.split(r"\s+[(:—–]|\s+-\s", titre, maxsplit=1)[0].strip() or titre
+    """« Titre (couleur …) » → « Titre » ; « Musique : le fichier… » → « Musique » : coupé à la première suite
+    d'espaces suivie de « ( », « : », « — », « – » ou d'un « - » isolé. Lecture caractère par caractère (une
+    expression régulière, ici, essayait chaque espace d'une longue suite)."""
+    n, i = len(titre), 0
+    while i < n:
+        if not titre[i].isspace():
+            i += 1
+            continue
+        j = i
+        while j < n and titre[j].isspace():
+            j += 1
+        if j < n and (titre[j] in "(:—–" or (titre[j] == "-" and j + 1 < n and titre[j + 1].isspace())):
+            return titre[:i].strip() or titre
+        i = j
+    return titre.strip() or titre
+
+
+def _titre_de_section(titre):
+    """Le titre d'une section du panneau : court, le titre entier dans la bulle d'aide."""
+    etiquette = QLabel(_titre_court(titre))
+    etiquette.setStyleSheet("font-weight: bold; font-size: 7.5pt; color: #b9c0cc; padding-top: 12px; padding-bottom: 2px;")
+    if _titre_court(titre) != titre:
+        etiquette.setToolTip(titre)
+    return etiquette
+
+
+def _bulle(r):
+    """La bulle d'aide du nom d'un réglage : le nom de la variable (s'il est affiché autrement), le commentaire, les
+    pistes reliées, la valeur d'aperçu."""
+    commentaire = re.sub(r"^s\s*·\s*", "", r.commentaire or "")
+    details = [r.nom] if r.libelle else []
+    details += [commentaire] if commentaire else []
+    details += [f"piste {p.replace('_', ' ')} ({NOMS_ROLES.get(role, role)})" for p, role in r.etiquettes]
+    if r.apercu:
+        details.append(f"aperçu : {r.apercu}")
+    return "\n".join(details)
+
+
+def _case_nombre(r):
+    """La case d'un nombre : entier ou décimal, bornes, décimales et pas tirés du script, « s » pour un temps."""
+    sp = _case_entiere(r) if isinstance(r.valeur, int) else _case_decimale(r)
+    if _en_secondes(r):
+        sp.setSuffix(" s")
+    sp.setValue(r.valeur)
+    sp.setKeyboardTracking(False)
+    return sp
+
+
+def _case_entiere(r):
+    sp = QSpinBox()
+    sp.setRange(int(r.mini) if r.mini is not None else -2_000_000_000,
+                int(r.maxi) if r.maxi is not None else 2_000_000_000)
+    return sp
+
+
+def _case_decimale(r):
+    """Autant de décimales que la valeur du script (2 à 6) ; un pas d'un centième de l'étendue s'il y a des bornes,
+    sinon 0,1 (0,01 sous 1)."""
+    sp = QDoubleSpinBox()
+    dec = _decimales(r.source)
+    sp.setDecimals(dec)
+    sp.setRange(r.mini if r.mini is not None else -1e9, r.maxi if r.maxi is not None else 1e9)
+    if r.mini is not None and r.maxi is not None:
+        sp.setSingleStep(max(10 ** -dec, round((r.maxi - r.mini) / 100, dec)))
+    else:
+        sp.setSingleStep(0.1 if abs(r.valeur) >= 1 else 0.01)
+    return sp
+
+
+def _curseur(r, sp):
+    """Le curseur d'un nombre borné [mini..maxi] (0 à 1000), lié à sa case dans les deux sens ;
+    (None, None) sans bornes. Renvoie (curseur, conversion valeur → position du curseur)."""
+    if r.mini is None or r.maxi is None or r.maxi <= r.mini:
+        return None, None
+    mini, maxi = r.mini, r.maxi
+    curseur = QSlider(Qt.Horizontal)
+    curseur.setRange(0, 1000)
+    vers_curseur = lambda x: int(round((x - mini) / (maxi - mini) * 1000))
+    curseur.setValue(vers_curseur(r.valeur))
+    curseur.valueChanged.connect(lambda k: sp.setValue(mini + (maxi - mini) * k / 1000))
+
+    def suivre(x):
+        curseur.blockSignals(True)
+        curseur.setValue(vers_curseur(x))
+        curseur.blockSignals(False)
+    sp.valueChanged.connect(suivre)
+    return curseur, vers_curseur
+
+
+def _champ_calcule(r):
+    """Une valeur calculée (ou un résultat du script) : affichée, pas modifiable."""
+    etiquette = QLabel()
+    etiquette.setWordWrap(True)
+    etiquette.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+    def poser(r):
+        valeur = html.escape(_fmt(r.valeur)) if r.connu else "?"
+        formule = "" if r.resultat else \
+            f"&nbsp;&nbsp;<span style='color:#6b7080'>= {html.escape(r.source)}</span>"   # un résultat : la valeur seule
+        etiquette.setText(f"<span style='color:#c8ccd4'>{valeur}</span>{formule}")
+    poser(r)
+    return etiquette, poser
+
+
+def _position_valide(v):
+    return isinstance(v, (list, tuple)) and len(v) == 2 and \
+        all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
 
 
 def _en_secondes(r):
@@ -45,6 +150,14 @@ def _en_secondes(r):
 def _decimales(source):
     partie = source.split(".")[1] if "." in source else ""
     return max(2, min(6, len(partie.rstrip("0")) or 1))
+
+
+def _elements_affiches(bloc):
+    """Les sections et réglages du bloc, puis les valeurs @resultat lues à la fin du script (sous leur titre)."""
+    elements = [e for e in bloc.elements if not getattr(e, "hors_bloc", False)]
+    if bloc.resultats:
+        elements += [Section("Résultats du script (valeurs en fin d'exécution)", 0)] + bloc.resultats
+    return elements
 
 
 class PanneauReglages(QScrollArea):
@@ -96,39 +209,30 @@ class PanneauReglages(QScrollArea):
         grille.setVerticalSpacing(6)
         self._poseurs = {}
         ligne = 0
-        # les réglages du bloc, puis les valeurs @resultat lues à la fin du script
-        resultats = [Section("Résultats du script (valeurs en fin d'exécution)", 0)] + bloc.resultats \
-            if bloc.resultats else []
-        for e in [e for e in bloc.elements if not getattr(e, "hors_bloc", False)] + resultats:
+        for e in _elements_affiches(bloc):
             if isinstance(e, Section):
-                titre = QLabel(_titre_court(e.titre))
-                titre.setStyleSheet("font-weight: bold; font-size: 7.5pt; color: #b9c0cc; "
-                                    "padding-top: 12px; padding-bottom: 2px;")
-                if _titre_court(e.titre) != e.titre:
-                    titre.setToolTip(e.titre)
-                grille.addWidget(titre, ligne, 0, 1, 2)
-                ligne += 1
-                continue
-            nom = QLabel(e.libelle or e.nom)
-            nom.setStyleSheet(("color: #d7dae0;" if e.modifiable else "color: #8a8f9c;") + " font-size: 7.5pt;")
-            champ, poser = self._champ(e)
-            grille.addWidget(nom, ligne, 0, Qt.AlignVCenter | Qt.AlignLeft)     # au milieu du champ
-            grille.addWidget(champ, ligne, 1)
+                grille.addWidget(_titre_de_section(e.titre), ligne, 0, 1, 2)
+            else:
+                self._ajouter_reglage(grille, ligne, e)
             ligne += 1
-            # le commentaire, les pistes et la valeur d'aperçu : dans la bulle d'aide du nom
-            commentaire = re.sub(r"^s\s*·\s*", "", e.commentaire or "")
-            details = [e.nom] if e.libelle else []          # le nom de la variable dans le script
-            details += [commentaire] if commentaire else []
-            details += [f"piste {p.replace('_', ' ')} ({NOMS_ROLES.get(role, role)})" for p, role in e.etiquettes]
-            if e.apercu:
-                details.append(f"aperçu : {e.apercu}")
-            if details:
-                nom.setToolTip("\n".join(details))
-            self._poseurs[e.nom] = poser
         grille.setRowStretch(ligne, 1)
         self.setWidget(conteneur)
-        # la molette ne change jamais une valeur (un réglage modifié par mégarde en faisant défiler) : elle fait
-        # défiler le panneau ; les curseurs se tirent, les nombres se tapent ou se changent par leurs flèches
+        self._proteger_de_la_molette(conteneur)
+
+    def _ajouter_reglage(self, grille, ligne, r):
+        """Une ligne du panneau : le nom (sa bulle d'aide : commentaire, pistes…) et le champ."""
+        nom = QLabel(r.libelle or r.nom)
+        nom.setStyleSheet(("color: #d7dae0;" if r.modifiable else "color: #8a8f9c;") + " font-size: 7.5pt;")
+        champ, poser = self._champ(r)
+        grille.addWidget(nom, ligne, 0, Qt.AlignVCenter | Qt.AlignLeft)     # au milieu du champ
+        grille.addWidget(champ, ligne, 1)
+        if bulle := _bulle(r):
+            nom.setToolTip(bulle)
+        self._poseurs[r.nom] = poser
+
+    def _proteger_de_la_molette(self, conteneur):
+        """La molette ne change jamais une valeur (un réglage modifié par mégarde en faisant défiler) : elle fait
+        défiler le panneau ; les curseurs se tirent, les nombres se tapent ou se changent par leurs flèches."""
         for w in conteneur.findChildren(QWidget):
             if isinstance(w, (QAbstractSpinBox, QAbstractSlider, QComboBox)):
                 w.setFocusPolicy(Qt.StrongFocus)        # (pas de focus à la molette)
@@ -146,94 +250,64 @@ class PanneauReglages(QScrollArea):
         self.modifie.emit({nom: valeur})
 
     def _champ(self, r):
-        v, nom = r.valeur, r.nom
+        """Le champ d'un réglage et sa fonction de mise à jour : (widget, poser(r))."""
         if not r.modifiable:
-            etiquette = QLabel()
-            etiquette.setWordWrap(True)
-            etiquette.setTextInteractionFlags(Qt.TextSelectableByMouse)
-
-            def poser(r):
-                valeur = html.escape(_fmt(r.valeur)) if r.connu else "?"
-                formule = "" if r.resultat else \
-                    f"&nbsp;&nbsp;<span style='color:#6b7080'>= {html.escape(r.source)}</span>"   # un résultat : la valeur seule
-                etiquette.setText(f"<span style='color:#c8ccd4'>{valeur}</span>{formule}")
-            poser(r)
-            return etiquette, poser
-
+            return _champ_calcule(r)
+        v = r.valeur
         if r.choix == "couleur" and isinstance(v, str):
             return self._champ_couleur(r)
         if r.choix == "police" and isinstance(v, str):
             return self._champ_police(r)
-        if r.choix == "position" and isinstance(v, (list, tuple)) and len(v) == 2 \
-                and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v):
+        if r.choix == "position" and _position_valide(v):
             return self._champ_position(r)
-
         if isinstance(v, bool):
-            case = QCheckBox()
-            case.setChecked(v)
-            case.toggled.connect(lambda x: self._emettre(nom, x))
-
-            def poser(r):
-                case.blockSignals(True)
-                case.setChecked(bool(r.valeur))
-                case.blockSignals(False)
-            return case, poser
-
+            return self._champ_case(r)
         if isinstance(v, (int, float)):
-            entier = isinstance(v, int)
-            boite = QWidget()
-            h = QHBoxLayout(boite)
-            h.setContentsMargins(0, 0, 0, 0)
-            if entier:
-                sp = QSpinBox()
-                sp.setRange(int(r.mini) if r.mini is not None else -2_000_000_000,
-                            int(r.maxi) if r.maxi is not None else 2_000_000_000)
-            else:
-                sp = QDoubleSpinBox()
-                dec = _decimales(r.source)
-                sp.setDecimals(dec)
-                sp.setRange(r.mini if r.mini is not None else -1e9, r.maxi if r.maxi is not None else 1e9)
-                if r.mini is not None and r.maxi is not None:
-                    sp.setSingleStep(max(10 ** -dec, round((r.maxi - r.mini) / 100, dec)))
-                else:
-                    sp.setSingleStep(0.1 if abs(v) >= 1 else 0.01)
-            if _en_secondes(r):
-                sp.setSuffix(" s")
-            sp.setValue(v)
-            sp.setKeyboardTracking(False)
-            curseur = None
-            if r.mini is not None and r.maxi is not None and r.maxi > r.mini:
-                mini, maxi = r.mini, r.maxi
-                curseur = QSlider(Qt.Horizontal)
-                curseur.setRange(0, 1000)
-                vers_curseur = lambda x: int(round((x - mini) / (maxi - mini) * 1000))
-                curseur.setValue(vers_curseur(v))
-                curseur.valueChanged.connect(lambda k: sp.setValue(mini + (maxi - mini) * k / 1000))
+            return self._champ_nombre(r)
+        return self._champ_texte(r)         # texte, ou autre littéral (liste, tuple, dict) écrit en Python
 
-                def suivre(x):
-                    curseur.blockSignals(True)
-                    curseur.setValue(vers_curseur(x))
-                    curseur.blockSignals(False)
-                sp.valueChanged.connect(suivre)
-                h.addWidget(curseur, 1)
-            sp.valueChanged.connect(lambda x: self._emettre(nom, int(x) if entier else round(x, sp.decimals())))
-            h.addWidget(sp, 0 if curseur else 1)
+    def _champ_case(self, r):
+        nom = r.nom
+        case = QCheckBox()
+        case.setChecked(r.valeur)
+        case.toggled.connect(lambda x: self._emettre(nom, x))
 
-            def poser(r):
-                if sp.hasFocus() or (curseur and curseur.isSliderDown()):
-                    return
-                for w in (sp, curseur):
-                    if w:
-                        w.blockSignals(True)
-                sp.setValue(r.valeur)
-                if curseur:
-                    curseur.setValue(vers_curseur(r.valeur))
-                for w in (sp, curseur):
-                    if w:
-                        w.blockSignals(False)
-            return boite, poser
+        def poser(r):
+            case.blockSignals(True)
+            case.setChecked(bool(r.valeur))
+            case.blockSignals(False)
+        return case, poser
 
-        # texte, ou autre littéral (liste, tuple, dict) écrit en Python
+    def _champ_nombre(self, r):
+        """La case du nombre et, s'il a des bornes [mini..maxi], un curseur."""
+        nom, entier = r.nom, isinstance(r.valeur, int)
+        boite = QWidget()
+        h = QHBoxLayout(boite)
+        h.setContentsMargins(0, 0, 0, 0)
+        sp = _case_nombre(r)
+        curseur, vers_curseur = _curseur(r, sp)
+        if curseur:
+            h.addWidget(curseur, 1)
+        sp.valueChanged.connect(lambda x: self._emettre(nom, int(x) if entier else round(x, sp.decimals())))
+        h.addWidget(sp, 0 if curseur else 1)
+        widgets = [w for w in (sp, curseur) if w]
+
+        def poser(r):
+            if sp.hasFocus() or (curseur and curseur.isSliderDown()):
+                return                      # on est en train de le changer
+            for w in widgets:
+                w.blockSignals(True)
+            sp.setValue(r.valeur)
+            if curseur:
+                curseur.setValue(vers_curseur(r.valeur))
+            for w in widgets:
+                w.blockSignals(False)
+        return boite, poser
+
+    def _champ_texte(self, r):
+        """Un texte (envoyé tel quel) ou une valeur Python (liste, tuple…, vérifiée) ; un bouton « … » pour
+        @fichier et @dossier."""
+        v, nom = r.valeur, r.nom
         texte_simple = isinstance(v, str)
         boite = QWidget()
         h = QHBoxLayout(boite)
@@ -243,23 +317,8 @@ class PanneauReglages(QScrollArea):
         h.addWidget(champ, 1)
         if not texte_simple:
             champ.setToolTip("Valeur Python (liste, tuple…). Entrée pour valider.")
-
-        def valider():
-            if texte_simple:
-                if champ.text() != champ.property("valeur"):
-                    self._emettre(nom, champ.text())
-                return
-            try:
-                valeur = ast.literal_eval(champ.text())
-            except (ValueError, SyntaxError):
-                champ.setStyleSheet("border: 1px solid #e06c75;")
-                return
-            champ.setStyleSheet("")
-            if repr(valeur) != champ.property("valeur"):
-                self._emettre(nom, valeur)
         champ.setProperty("valeur", v if texte_simple else repr(v))
-        champ.editingFinished.connect(valider)
-
+        champ.editingFinished.connect(lambda: self._valider_texte(champ, nom, texte_simple))
         if r.choix:
             bouton = QToolButton()
             bouton.setText("…")
@@ -276,6 +335,22 @@ class PanneauReglages(QScrollArea):
                 champ.setText(texte)
                 champ.setCursorPosition(0)
         return boite, poser
+
+    def _valider_texte(self, champ, nom, texte_simple):
+        """Fin de saisie : un texte est envoyé s'il a changé ; une valeur Python s'il est valide (sinon le champ
+        s'encadre de rouge) et qu'elle a changé."""
+        if texte_simple:
+            if champ.text() != champ.property("valeur"):
+                self._emettre(nom, champ.text())
+            return
+        try:
+            valeur = ast.literal_eval(champ.text())
+        except (ValueError, SyntaxError):
+            champ.setStyleSheet("border: 1px solid #e06c75;")
+            return
+        champ.setStyleSheet("")
+        if repr(valeur) != champ.property("valeur"):
+            self._emettre(nom, valeur)
 
     def _champ_couleur(self, r):
         """Une pastille de la couleur et son code ; un clic ouvre le choix de couleur."""
