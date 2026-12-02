@@ -85,7 +85,12 @@ class PoigneeTexte(QGraphicsObject):
         # un texte à l'écran au moment de la tête passe devant (deux poignées peuvent se chevaucher)
         actif = donnees.get("actif")
         self.setOpacity(0.4 if actif is False else 1.0)
-        self.setZValue(12 if actif else 10 if actif is False else 11)
+        if actif:
+            self.setZValue(12)          # à l'écran : devant
+        elif actif is False:
+            self.setZValue(10)          # pas à l'écran : derrière
+        else:
+            self.setZValue(11)          # on ne sait pas (texte sans temps sur la timeline)
         self.setToolTip(f"{donnees['nom']} : ({int(self.pos().x())}, {int(self.pos().y())})\n"
                         f"Glisser pour déplacer le texte : il s'accroche à la grille (Maj : sans aimant)")
         self.update()
@@ -304,9 +309,10 @@ class VueApercu(QGraphicsView):
             p.poser(d)
             if not p._prise:
                 p.setVisible(self._poignees_visibles and d.get("actif") is not False)
-        for nom in list(self._poignees):
-            if nom not in vus:
-                self.scene_.removeItem(self._poignees.pop(nom))
+        # les poignées des textes disparus : la liste d'abord, puis le retrait (on ne vide pas le dictionnaire qu'on
+        # parcourt)
+        for nom in [n for n in self._poignees if n not in vus]:
+            self.scene_.removeItem(self._poignees.pop(nom))
 
     def keyPressEvent(self, e):
         # les flèches et Début / Fin pilotent la tête de lecture (fenêtre), pas le défilement de la vue
