@@ -49,7 +49,8 @@ def _titre_media(genre):
     return "Images" if genre.startswith("séquence") else TITRES_MEDIAS.get(genre, "Calculé")
 
 
-GENRES_LISTE = ("lmarque", "iv_debut", "iv_fin", "iv_corps")     # un élément d'une liste (repère, intervalle)
+GENRES_INTERVALLE = ("iv_debut", "iv_fin", "iv_corps")           # le début, la fin ou le corps d'un intervalle
+GENRES_LISTE = ("lmarque",) + GENRES_INTERVALLE                  # un élément d'une liste (repère, intervalle)
 GENRES_REGLAGE = ("marque",) + GENRES_LISTE                      # un réglage visé directement
 GENRES_BLOC = ("debut", "fin", "corps")                           # le bloc d'une piste
 
@@ -65,6 +66,10 @@ class _Cible:
     index: int = -1                 # l'élément visé dans cette liste
     objet: object = None            # le son, le média, la courbe, les transitions ou les repères d'analyse visés
     temps: float | None = None      # le temps sous la souris (média, courbe)
+
+    def glisse(self, genres, reglage, index=-1):
+        """La cible est-elle cet élément (ce réglage, cet index dans sa liste ; -1 : un repère seul) ?"""
+        return self.genre in genres and self.reglage is reglage and self.index == index
 
 
 def _rang(y, y0, hauteur, nombre):
@@ -667,18 +672,29 @@ class Timeline(QWidget):
         """[(temps, nom)] : la tête de lecture, les bords des blocs et les repères, sauf ce qui est glissé."""
         points = [(self._tete, "tête de lecture")]
         for p in self._pistes:
-            nom = p["nom"].replace("_", " ")
-            if not (c.genre in GENRES_BLOC and c.piste is p):
-                points += [(x, nom) for x in self._bornes(p) if x is not None]
-            points += [(v, nom) for m in p["marques"] if m is not (c.reglage if c.genre == "marque" else None)
-                       and (v := self._val(m)) is not None]
-            for r in p["intervalles"]:
-                for k, (a, b) in enumerate(self._paires(r)):
-                    if not (c.genre.startswith("iv_") and c.reglage is r and c.index == k):
-                        points += [(a, f"{nom} {k + 1}"), (b, f"{nom} {k + 1}")]
-            for r in p["listes"]:
-                points += [(v, nom) for k, v in enumerate(self._liste(r))
-                           if not (c.genre == "lmarque" and c.reglage is r and c.index == k)]
+            points += self._points_piste(p, c)
+        return points
+
+    def _points_piste(self, p, c):
+        """Les points d'aimant d'une piste, dans l'ordre : bords du bloc, repères, intervalles, listes de repères."""
+        nom = p["nom"].replace("_", " ")
+        points = []
+        if not (c.genre in GENRES_BLOC and c.piste is p):
+            points += [(x, nom) for x in self._bornes(p) if x is not None]
+        points += [(v, nom) for m in p["marques"]
+                   if not c.glisse(("marque",), m) and (v := self._val(m)) is not None]
+        points += self._points_intervalles(p, c, nom)
+        points += [(v, nom) for r in p["listes"] for k, v in enumerate(self._liste(r))
+                   if not c.glisse(("lmarque",), r, k)]
+        return points
+
+    def _points_intervalles(self, p, c, nom):
+        """Le début et la fin de chaque intervalle de la piste (nommés « Piste 2 »…), sauf celui qu'on glisse."""
+        points = []
+        for r in p["intervalles"]:
+            for k, (a, b) in enumerate(self._paires(r)):
+                if not c.glisse(GENRES_INTERVALLE, r, k):
+                    points += [(a, f"{nom} {k + 1}"), (b, f"{nom} {k + 1}")]
         return points
 
     def _glisser(self, x, e):
