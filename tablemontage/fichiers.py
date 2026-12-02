@@ -23,6 +23,26 @@ def _taille(octets):
         octets /= 1024
 
 
+LUS_SCRIPT, ECRITS_SCRIPT = "Lus par le script", "Écrits par le script"
+LUS_FFMPEG, ECRIT_FFMPEG = "Lus par ffmpeg", "Écrit par ffmpeg"
+GROUPES = [(LUS_SCRIPT, "modifiables : double-clic"), (ECRITS_SCRIPT, "réécrits à chaque exécution"),
+           (LUS_FFMPEG, "images, son…"), (ECRIT_FFMPEG, "le film, à l'export")]      # (nom, aide), dans cet ordre
+
+
+def _repartir(fichiers_script, commande):
+    """{nom de groupe: [chemins]} : les fichiers notés pendant la lecture du script (écrits ou seulement lus), les
+    entrées de la commande ffmpeg (sauf les sources lavfi) et sa sortie."""
+    contenus = {nom: [] for nom, _ in GROUPES}
+    for f in fichiers_script:
+        contenus[ECRITS_SCRIPT if "écrit" in f["acces"] else LUS_SCRIPT].append(f["chemin"])
+    if commande:
+        contenus[LUS_FFMPEG] += [os.path.normpath(os.path.join(commande.cwd, e.source)) for e in commande.entrees
+                                 if "lavfi" not in e.options]
+        if commande.sortie:
+            contenus[ECRIT_FFMPEG].append(os.path.normpath(os.path.join(commande.cwd, commande.sortie)))
+    return contenus
+
+
 class OngletFichiers(QTreeWidget):
     ouvrir = Signal(str, bool)      # chemin, modifiable
 
@@ -38,28 +58,22 @@ class OngletFichiers(QTreeWidget):
     def afficher(self, dossier_script, fichiers_script, commande):
         """fichiers_script : [{chemin, acces}] notés pendant la lecture ; commande : la commande ffmpeg analysée."""
         self.clear()
-        groupes = [("Lus par le script", "modifiables : double-clic"), ("Écrits par le script", "réécrits à chaque exécution"),
-                   ("Lus par ffmpeg", "images, son…"), ("Écrit par ffmpeg", "le film, à l'export")]
-        contenus = {nom: [] for nom, _ in groupes}
-        for f in fichiers_script:
-            contenus["Écrits par le script" if "écrit" in f["acces"] else "Lus par le script"].append(f["chemin"])
-        if commande:
-            for e in commande.entrees:
-                if "lavfi" not in e.options:
-                    contenus["Lus par ffmpeg"].append(os.path.normpath(os.path.join(commande.cwd, e.source)))
-            if commande.sortie:
-                contenus["Écrit par ffmpeg"].append(os.path.normpath(os.path.join(commande.cwd, commande.sortie)))
-        for nom, aide in groupes:
-            if not contenus[nom]:
-                continue
-            groupe = QTreeWidgetItem(self, [nom, aide])
-            groupe.setFirstColumnSpanned(False)
-            f = groupe.font(0)
-            f.setBold(True)
-            groupe.setFont(0, f)
-            for chemin in dict.fromkeys(contenus[nom]):
-                self._ligne(groupe, chemin, dossier_script, modifiable=nom == "Lus par le script")
+        contenus = _repartir(fichiers_script, commande)
+        for nom, aide in GROUPES:
+            if contenus[nom]:
+                self._groupe(nom, aide, contenus[nom], dossier_script)
         self.expandAll()
+
+    def _groupe(self, nom, aide, chemins, dossier_script):
+        """Un groupe de l'arbre (titre en gras) et ses fichiers, chacun une fois ; seuls les fichiers lus par le script
+        s'ouvrent modifiables."""
+        groupe = QTreeWidgetItem(self, [nom, aide])
+        groupe.setFirstColumnSpanned(False)
+        f = groupe.font(0)
+        f.setBold(True)
+        groupe.setFont(0, f)
+        for chemin in dict.fromkeys(chemins):
+            self._ligne(groupe, chemin, dossier_script, modifiable=nom == LUS_SCRIPT)
 
     def _ligne(self, groupe, chemin, dossier_script, modifiable):
         try:
