@@ -573,16 +573,17 @@ def _media_sequence(c, e, o, debut):
 
 def _images_de_suite(chemin, o):
     """(première image, nombre d'images) d'un motif image_%04d.png : depuis -start_number (ou 0, sinon 1), tant
-    que les images se suivent."""
-    debut_n = int(o.get("-start_number", 0) or 0) if o.get("-start_number") not in (None, True) else 0
+    que les images se suivent. Un -start_number illisible ou un motif mal écrit (%q…) : (None, 0), « séquence
+    introuvable » (ffmpeg refuserait aussi la commande)."""
     try:
+        debut_n = int(o.get("-start_number", 0) or 0) if o.get("-start_number") not in (None, True) else 0
         premier = chemin % debut_n
         if not os.path.exists(premier):
             debut_n, premier = 1, chemin % 1
         n = 0
         while n < 200000 and os.path.exists(chemin % (debut_n + n)):
             n += 1
-    except TypeError:
+    except (TypeError, ValueError):
         return None, 0
     return premier, n
 
