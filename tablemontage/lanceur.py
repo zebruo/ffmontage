@@ -117,11 +117,20 @@ def _executer(script, variables, apercu=False, code_source=None):
             source = texte_apercu(source.decode("utf-8-sig"))
         exec(compile(source, script, "exec"), variables)
         return 0
-    except SystemExit as e:
-        return e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-    except BaseException:
+    except SystemExit:
+        raise       # sys.exit() du script : la capture note son code, puis le laisse arrêter le lanceur
+    except Exception:
         traceback.print_exc()
         return 1
+
+
+def _code_sortie(fin):
+    """Le code de sortie d'un sys.exit() : l'entier donné, 0 sans argument, 1 pour un message (comme Python)."""
+    if isinstance(fin.code, int):
+        return fin.code
+    if fin.code is None:
+        return 0
+    return 1
 
 
 def _suivre_fichiers(fichiers, a_ignorer):
@@ -157,43 +166,72 @@ def _valeurs(variables):
     return sortie
 
 
+def _extraire_option(argv, option):
+    """La valeur de « option valeur » dans argv (retirées toutes les deux) ; None si l'option n'y est pas."""
+    if option in argv and argv.index(option) + 1 < len(argv):
+        i = argv.index(option)
+        valeur = argv[i + 1]
+        del argv[i:i + 2]
+        return valeur
+    return None
+
+
+def _lire_options(argv):
+    """(arguments restants, code source, aperçu) ; les options --remplace / --sortie / --format vont dans _SORTIE.
+    None si les arguments ne conviennent pas."""
+    argv = list(argv)
+    code_source = _extraire_option(argv, "--source")
+    for option in ("--remplace", "--sortie", "--format"):
+        if (valeur := _extraire_option(argv, option)) is not None:
+            _SORTIE[option[2:]] = valeur
+    apercu = "--apercu" in argv
+    argv = [a for a in argv if a != "--apercu"]
+    if len(argv) < 2 or argv[0] not in ("capture", "execute") or (argv[0] == "capture" and len(argv) < 3):
+        return None
+    return argv, code_source, apercu
+
+
+def _exporter(script, code_source):
+    """Le script lancé pour de vrai, ffmpeg avec sa progression (et la sortie remplacée si demandé)."""
+    subprocess.Popen = _PopenProgression
+    try:
+        return _executer(script, {}, code_source=code_source)
+    finally:
+        if _SORTIE["remplace"] and not _SORTIE["trouvee"]:
+            print(f"Attention : le script n'a pas écrit {_SORTIE['remplace']} ; le film est là où le script l'a "
+                  f"prévu, pas dans {_SORTIE['sortie']}.", file=sys.stderr)
+
+
+def _capturer(script, sortie_json, apercu, code_source):
+    """Le script lancé sans ffmpeg : ses commandes, ses variables et ses fichiers, écrits dans le JSON même s'il
+    s'arrête par sys.exit() (qui arrête ensuite le lanceur, avec le même code)."""
+    captures, fichiers, variables = [], {}, {}
+    subprocess.Popen = _popen_capture(captures)
+    vrai_open = _suivre_fichiers(fichiers, [script, code_source, sortie_json])
+    code = 1
+    try:
+        code = _executer(script, variables, apercu, code_source)
+    except SystemExit as fin:
+        code = _code_sortie(fin)
+        raise
+    finally:
+        builtins.open = io.open = vrai_open
+        with open(sortie_json, "w", encoding="utf-8") as f:
+            json.dump({"code": code, "commandes": captures, "valeurs": _valeurs(variables),
+                       "fichiers": [{"chemin": c, "acces": sorted(a)} for c, a in fichiers.items()]},
+                      f, ensure_ascii=False, indent=1)
+    return code
+
+
 def principal(argv):
     for flux in (sys.stdout, sys.stderr):
         if flux:
             flux.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    argv = list(argv)
-    code_source = None
-    if "--source" in argv and argv.index("--source") + 1 < len(argv):
-        i = argv.index("--source")
-        code_source = argv[i + 1]
-        del argv[i:i + 2]
-    for option in ("--remplace", "--sortie", "--format"):
-        if option in argv and argv.index(option) + 1 < len(argv):
-            i = argv.index(option)
-            _SORTIE[option[2:]] = argv[i + 1]
-            del argv[i:i + 2]
-    apercu = "--apercu" in argv
-    argv = [a for a in argv if a != "--apercu"]
-    if len(argv) < 2 or argv[0] not in ("capture", "execute") or (argv[0] == "capture" and len(argv) < 3):
+    options = _lire_options(argv)
+    if options is None:
         print(__doc__, file=sys.stderr)
         return 2
-    mode, script, variables = argv[0], argv[1], {}
-    if mode == "execute":
-        subprocess.Popen = _PopenProgression
-        code = _executer(script, variables, code_source=code_source)
-        if _SORTIE["remplace"] and not _SORTIE["trouvee"]:
-            print(f"Attention : le script n'a pas écrit {_SORTIE['remplace']} ; le film est là où le script l'a "
-                  f"prévu, pas dans {_SORTIE['sortie']}.", file=sys.stderr)
-        return code
-    captures, fichiers = [], {}
-    subprocess.Popen = _popen_capture(captures)
-    vrai_open = _suivre_fichiers(fichiers, [script, code_source, argv[2]])
-    try:
-        code = _executer(script, variables, apercu, code_source)
-    finally:
-        builtins.open = io.open = vrai_open
-    with open(argv[2], "w", encoding="utf-8") as f:
-        json.dump({"code": code, "commandes": captures, "valeurs": _valeurs(variables),
-                   "fichiers": [{"chemin": c, "acces": sorted(a)} for c, a in fichiers.items()]},
-                  f, ensure_ascii=False, indent=1)
-    return code
+    argv, code_source, apercu = options
+    if argv[0] == "execute":
+        return _exporter(argv[1], code_source)
+    return _capturer(argv[1], argv[2], apercu, code_source)
